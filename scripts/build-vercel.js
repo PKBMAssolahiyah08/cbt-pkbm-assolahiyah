@@ -47,8 +47,9 @@ function buildVercelDist() {
   const gasApiUrl = resolveGasApiUrl();
   writeTextFile(
     'config.js',
-    '// Konfigurasi Endpoint Backend Google Apps Script (/exec)\n' +
-      'window.CBT_GAS_API_URL = ' + JSON.stringify(gasApiUrl) + ';\n'
+    '// Konfigurasi Endpoint API Vercel Serverless Proxy (GAS_API_URL disimpan aman di server)\n' +
+      'window.CBT_USE_VERCEL_PROXY = true;\n' +
+      'window.CBT_GAS_API_URL = "";\n'
   );
 
   const cssContent = stripOuterWrapperTag(readTextFile('css.html'), 'style');

@@ -3,6 +3,11 @@
   "framework": null,
   "buildCommand": "node scripts/build-vercel.js",
   "outputDirectory": "dist",
+  "functions": {
+    "api/gas.js": {
+      "maxDuration": 60
+    }
+  },
   "headers": [
     {
       "source": "/config.js",

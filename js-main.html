@@ -197,27 +197,28 @@
     };
 
     // ==========================================
-    // 1. JEMBATAN SERVER API (GOOGLE.SCRIPT.RUN + HTTP VERCEL + FALLBACK PREVIEW)
+    // 1. JEMBATAN SERVER API (GOOGLE.SCRIPT.RUN + PROXY VERCEL + FALLBACK PREVIEW)
     // ==========================================
-    function resolveExternalGasApiUrl() {
+    function resolveExternalGasEndpoint() {
         try {
+            let isHttpOrigin = (typeof window !== 'undefined' && window.location && /^https?:$/i.test(window.location.protocol));
+            if (isHttpOrigin && typeof window.CBT_USE_VERCEL_PROXY === 'boolean' && window.CBT_USE_VERCEL_PROXY) {
+                return { mode: 'proxy', url: '/api/gas' };
+            }
             let rawUrl = '';
             if (typeof window !== 'undefined' && typeof window.CBT_GAS_API_URL === 'string') {
                 rawUrl = window.CBT_GAS_API_URL.trim();
             }
-            if (!rawUrl || rawUrl.indexOf('GANTI_DENGAN_ID_DEPLOYMENT_ANDA') !== -1) {
-                return '';
-            }
-            if (/^https:\/\/script\.google\.com\/macros\//i.test(rawUrl)) {
-                return rawUrl;
+            if (rawUrl && rawUrl.indexOf('GANTI_DENGAN_ID_DEPLOYMENT_ANDA') === -1 && /^https:\/\/script\.google\.com\/macros\//i.test(rawUrl)) {
+                return { mode: 'direct', url: rawUrl };
             }
         } catch (e) { }
-        return '';
+        return null;
     }
 
-    function callExternalGasApi(gasUrl, actionName, args, successCb, failureCb) {
+    function callExternalGasApi(endpointCfg, actionName, args, successCb, failureCb) {
         let isHeavyPayload = (actionName === 'uploadGambarSoalDrive' || actionName === 'uploadAudioPelanggaranDrive' || actionName === 'simpanBatchSoalGuru' || actionName === 'simpanBatchDataUjian');
-        let timeoutMs = isHeavyPayload ? 120000 : 60000;
+        let timeoutMs = (endpointCfg.mode === 'proxy') ? 60000 : (isHeavyPayload ? 120000 : 60000);
         let controller = (typeof AbortController === 'function') ? new AbortController() : null;
         let timerId = null;
 
@@ -227,13 +228,14 @@
             }, timeoutMs);
         }
 
+        let isProxy = (endpointCfg.mode === 'proxy');
         let fetchOptions = {
             method: 'POST',
-            mode: 'cors',
+            mode: isProxy ? 'same-origin' : 'cors',
             redirect: 'follow',
-            credentials: 'omit',
+            credentials: isProxy ? 'same-origin' : 'omit',
             headers: {
-                'Content-Type': 'text/plain;charset=utf-8'
+                'Content-Type': isProxy ? 'application/json' : 'text/plain;charset=utf-8'
             },
             body: JSON.stringify({
                 action: actionName,
@@ -244,16 +246,34 @@
             fetchOptions.signal = controller.signal;
         }
 
-        fetch(gasUrl, fetchOptions)
+        fetch(endpointCfg.url, fetchOptions)
             .then(function (resp) {
                 if (timerId) { clearTimeout(timerId); timerId = null; }
-                if (!resp.ok) {
-                    throw new Error('Server API merespons HTTP ' + resp.status);
-                }
-                return resp.text();
+                return resp.text().then(function (rawText) {
+                    return { ok: resp.ok, status: resp.status, rawText: rawText };
+                });
             })
-            .then(function (rawText) {
-                let trimmed = String(rawText || '').trim();
+            .then(function (resObj) {
+                let trimmed = String(resObj.rawText || '').trim();
+                if (!resObj.ok) {
+                    if (resObj.status === 413) {
+                        throw new Error('Ukuran file atau data unggahan melebihi batas proxy server (~3 MB). Gunakan ukuran file lebih kecil atau tempel tautan Google Drive langsung.');
+                    }
+                    if (trimmed && trimmed.charAt(0) === '{') {
+                        try {
+                            let errJson = JSON.parse(trimmed);
+                            if (errJson && errJson.message) {
+                                throw new Error(errJson.message);
+                            }
+                        } catch (parseErr) {
+                            if (parseErr && parseErr.message && parseErr.message.indexOf('JSON') === -1) {
+                                throw parseErr;
+                            }
+                        }
+                    }
+                    throw new Error('Server API merespons HTTP ' + resObj.status);
+                }
+
                 if (!trimmed) {
                     throw new Error('Respons server Google Apps Script kosong.');
                 }
@@ -301,9 +321,9 @@
                         }
                     }
 
-                    let externalGasUrl = resolveExternalGasApiUrl();
-                    if (externalGasUrl && typeof fetch === 'function') {
-                        return callExternalGasApi(externalGasUrl, String(prop), args, successCb, failureCb);
+                    let externalEndpoint = resolveExternalGasEndpoint();
+                    if (externalEndpoint && typeof fetch === 'function') {
+                        return callExternalGasApi(externalEndpoint, String(prop), args, successCb, failureCb);
                     }
 
                     setTimeout(function () {
