@@ -1,0 +1,3094 @@
+<script>
+    // =====================================================================
+    // MODUL UTAMA (js-main.html): STATE GLOBAL, AUDIO BOOST, REAL-TIME SYNC, CACHE & AUTH
+    // =====================================================================
+    const DEFAULT_KKM_STANDAR = 70;
+    const PERSISTENT_CACHE_PREFIX = 'ZETTBOT_PKBM_CACHE_V2_';
+    const REALTIME_SYNC_INTERVAL_MS = 5000;
+    const ACTIVE_SESSION_STORAGE_KEY = 'ZETTBOT_PKBM_ACTIVE_SESSION_V1';
+
+    function saveActiveUserSession(userObj) {
+        try {
+            if (userObj) {
+                window.sessionStorage.setItem(ACTIVE_SESSION_STORAGE_KEY, JSON.stringify(userObj));
+            }
+        } catch (e) { }
+    }
+
+    function readActiveUserSession() {
+        try {
+            let raw = window.sessionStorage.getItem(ACTIVE_SESSION_STORAGE_KEY);
+            if (!raw) return null;
+            let parsed = JSON.parse(raw);
+            return (parsed && parsed.role && parsed.nama) ? parsed : null;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function clearActiveUserSession() {
+        try {
+            window.sessionStorage.removeItem(ACTIVE_SESSION_STORAGE_KEY);
+        } catch (e) { }
+    }
+
+    function applyImmediateViewportScrollTop() {
+        try {
+            if (typeof appState !== 'undefined' && appState.isExamActive) return;
+            try {
+                window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+            } catch (errScroll) {
+                window.scrollTo(0, 0);
+            }
+            if (document.documentElement) document.documentElement.scrollTop = 0;
+            if (document.body) document.body.scrollTop = 0;
+            let adminMain = document.querySelector('#view-admin main');
+            if (adminMain) adminMain.scrollTop = 0;
+        } catch (e) { }
+    }
+
+    let viewportScrollResetTimer = null;
+    function resetViewportScrollTop() {
+        if (typeof appState !== 'undefined' && appState.isExamActive) return;
+        applyImmediateViewportScrollTop();
+        if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+            window.requestAnimationFrame(applyImmediateViewportScrollTop);
+        }
+        if (viewportScrollResetTimer) clearTimeout(viewportScrollResetTimer);
+        viewportScrollResetTimer = setTimeout(applyImmediateViewportScrollTop, 80);
+    }
+
+    let appState = {
+        selectedRole: 'siswa',
+        authMode: 'login',
+        currentUser: null,
+        serverTimeOffsetMs: 0,
+        siswaScheduleTickerInterval: null,
+        realtimeSyncInterval: null,
+        realtimeSyncInFlight: false,
+        lastRealtimeVersions: null,
+        isUploadingSoalImage: false,
+        isUploadingAudioPelanggaran: false,
+        systemSettings: {
+            Nama_Sekolah: 'PKBM Assolahiyah',
+            Tahun_Ajaran: '2026/2027 - Semester Ganjil',
+            Izinkan_Registrasi: 'Aktif',
+            PIN_Registrasi: '',
+            Batas_Pelanggaran: '3',
+            Status_Maintenance: 'Nonaktif',
+            Jenis_Suara_Pelanggaran: 'sirine',
+            Teks_Suara_Pelanggaran: 'Peringatan! Dilarang keluar dari halaman ujian atau mencontek!',
+            Audio_Kustom_Pelanggaran: ''
+        },
+        clientCache: {},
+        prefetchTimestamps: {},
+        debounceTimers: {},
+        initialAdminSummary: null,
+        initialGuruData: null,
+        initialUjianAktif: null,
+        initialMapelKelas: null,
+        adminActiveMenu: 'overview',
+        adminUserRoleTab: 'siswa',
+        adminUsersList: [],
+        adminUsersPage: 1,
+        adminUsersLimit: 15,
+        adminUsersPagination: null,
+        adminSelectedMapelPaket: 'ALL',
+        adminSelectedMapelKelas: 'Kelas 10',
+        adminMapelFilterBySpecificClass: false,
+        adminSelectedMapelPengampuStatus: 'ALL',
+        adminMapelList: [],
+        adminAllMasterMapel: [],
+        adminMapelPage: 1,
+        adminMapelLimit: 15,
+        adminMapelPagination: null,
+        adminExamSubTab: 'ujian',
+        adminUjianPage: 1,
+        adminUjianLimit: 15,
+        adminUjianPagination: null,
+        adminSelectedSoalPaket: 'ALL',
+        adminSelectedSoalKelas: 'ALL',
+        adminSelectedSoalMapel: '',
+        adminSoalAvailableMapel: [],
+        adminSoalPage: 1,
+        adminSoalLimit: 15,
+        adminSoalPagination: null,
+        adminHasilList: [],
+        adminHasilAvailableMapel: [],
+        adminPdfModalGroups: [],
+        adminHasilPage: 1,
+        adminHasilLimit: 15,
+        adminHasilPagination: null,
+        adminConfirmCallback: null,
+        adminQuickEditExamId: '',
+        adminScheduleTickerInterval: null,
+        formUjianIsMultiMode: false,
+        formUjianSelectedKeys: {},
+        formUjianVisibleItems: [],
+        allExistingUjianForCheck: [],
+        formUjianHasSingleConflict: false,
+        guruRawData: [],
+        guruRawSoal: [],
+        guruWsSoalPage: 1,
+        guruWsSoalLimit: 15,
+        guruWsSoalPagination: null,
+        guruWsUjianPage: 1,
+        guruWsUjianLimit: 15,
+        guruWsUjianPagination: null,
+        guruWsSiswaPage: 1,
+        guruWsSiswaLimit: 15,
+        guruWsSiswaPagination: null,
+        guruWsNilaiPage: 1,
+        guruWsNilaiLimit: 15,
+        guruWsNilaiPagination: null,
+        guruWsNilaiList: [],
+        essayMediaMap: {},
+        editNilaiFallbackSoalMap: {},
+        activeEditNilaiObj: null,
+        activeEditNilaiSource: '',
+        isExamPreviewMode: false,
+        examPreviewReturnPortal: '',
+        examPreviewFixedTitle: false,
+        guruKelasSubTab: 'mapel',
+        guruKelasMapelSearchQuery: '',
+        guruKelasSiswaPage: 1,
+        guruKelasSiswaLimit: 15,
+        guruKelasSiswaPagination: null,
+        guruFromQuickSiswa: false,
+        guruQuickType: 'ujian',
+        guruQuickPage: 1,
+        guruQuickLimit: 20,
+        guruQuickItems: [],
+        guruQuickPagination: null,
+        guruKelasList: ['Kelas 4', 'Kelas 5', 'Kelas 6', 'Kelas 7', 'Kelas 8', 'Kelas 9', 'Kelas 10', 'Kelas 11', 'Kelas 12'],
+        guruKelompokPaket: [
+            { id: 'paket-a', nama: 'Paket A', jenjang: 'Setara SD / MI', kelas: ['Kelas 4', 'Kelas 5', 'Kelas 6'] },
+            { id: 'paket-b', nama: 'Paket B', jenjang: 'Setara SMP / MTs', kelas: ['Kelas 7', 'Kelas 8', 'Kelas 9'] },
+            { id: 'paket-c', nama: 'Paket C', jenjang: 'Setara SMA / MA', kelas: ['Kelas 10', 'Kelas 11', 'Kelas 12'] }
+        ],
+        guruSemuaMapel: [],
+        guruMapelDiampu: [],
+        guruKelasMapelCount: {},
+        guruSiswaSummary: {},
+        guruActiveStep: 'kelas',
+        guruSelectedPaketId: '',
+        guruSelectedKelas: '',
+        guruSelectedMapelObj: null,
+        guruWorkspaceTab: 'soal',
+        guruSearchQuery: '',
+        ujianList: [],
+        siswaMapelKelasList: [],
+        siswaVisibleLimit: 10,
+        completedUjianIds: {},
+        siswaSubView: 'home',
+        siswaListTab: 'belum',
+        siswaSelectedSubject: '',
+        siswaSearchQuery: '',
+        activeExamData: null,
+        questions: [],
+        currentIndex: 0,
+        answers: {},
+        flagged: {},
+        timerInterval: null,
+        timeLeft: 0,
+        cheatCount: 0,
+        isExamActive: false,
+        studentInfo: { nama: '', kelas: '', idUjian: '' }
+    };
+
+    // ==========================================
+    // 1. JEMBATAN SERVER API (GOOGLE.SCRIPT.RUN + HTTP VERCEL + FALLBACK PREVIEW)
+    // ==========================================
+    function resolveExternalGasApiUrl() {
+        try {
+            let rawUrl = '';
+            if (typeof window !== 'undefined' && typeof window.CBT_GAS_API_URL === 'string') {
+                rawUrl = window.CBT_GAS_API_URL.trim();
+            }
+            if (!rawUrl || rawUrl.indexOf('GANTI_DENGAN_ID_DEPLOYMENT_ANDA') !== -1) {
+                return '';
+            }
+            if (/^https:\/\/script\.google\.com\/macros\//i.test(rawUrl)) {
+                return rawUrl;
+            }
+        } catch (e) { }
+        return '';
+    }
+
+    function callExternalGasApi(gasUrl, actionName, args, successCb, failureCb) {
+        let isHeavyPayload = (actionName === 'uploadGambarSoalDrive' || actionName === 'uploadAudioPelanggaranDrive' || actionName === 'simpanBatchSoalGuru' || actionName === 'simpanBatchDataUjian');
+        let timeoutMs = isHeavyPayload ? 120000 : 60000;
+        let controller = (typeof AbortController === 'function') ? new AbortController() : null;
+        let timerId = null;
+
+        if (controller) {
+            timerId = setTimeout(function () {
+                try { controller.abort(); } catch (e) { }
+            }, timeoutMs);
+        }
+
+        let fetchOptions = {
+            method: 'POST',
+            mode: 'cors',
+            redirect: 'follow',
+            credentials: 'omit',
+            headers: {
+                'Content-Type': 'text/plain;charset=utf-8'
+            },
+            body: JSON.stringify({
+                action: actionName,
+                args: args
+            })
+        };
+        if (controller) {
+            fetchOptions.signal = controller.signal;
+        }
+
+        fetch(gasUrl, fetchOptions)
+            .then(function (resp) {
+                if (timerId) { clearTimeout(timerId); timerId = null; }
+                if (!resp.ok) {
+                    throw new Error('Server API merespons HTTP ' + resp.status);
+                }
+                return resp.text();
+            })
+            .then(function (rawText) {
+                let trimmed = String(rawText || '').trim();
+                if (!trimmed) {
+                    throw new Error('Respons server Google Apps Script kosong.');
+                }
+                if (trimmed.charAt(0) === '<') {
+                    throw new Error('Endpoint Google Apps Script mengembalikan halaman HTML. Pastikan sudah Deploy Versi Baru dengan akses "Siapa saja (Anyone)" dan URL berakhiran /exec.');
+                }
+                if (typeof successCb === 'function') {
+                    successCb(trimmed);
+                }
+            })
+            .catch(function (err) {
+                if (timerId) { clearTimeout(timerId); timerId = null; }
+                let msg = (err && err.name === 'AbortError')
+                    ? 'Waktu koneksi ke server habis (Timeout). Silakan coba lagi.'
+                    : ((err && err.message) ? err.message : 'Gagal terhubung ke server API Google Apps Script.');
+                if (typeof failureCb === 'function') {
+                    failureCb(new Error(msg));
+                } else if (typeof successCb === 'function') {
+                    successCb(JSON.stringify({ status: 'error', message: msg }));
+                }
+            });
+    }
+
+    function createGasApiRunner(successCb, failureCb) {
+        let hasGas = (typeof window !== 'undefined' && window.google && window.google.script && window.google.script.run);
+        return new Proxy({
+            withSuccessHandler: function (fn) {
+                return createGasApiRunner(fn, failureCb);
+            },
+            withFailureHandler: function (fn) {
+                return createGasApiRunner(successCb, fn);
+            }
+        }, {
+            get: function (target, prop) {
+                if (prop in target) return target[prop];
+                if (prop === 'then' || typeof prop === 'symbol') return undefined;
+                return function () {
+                    let args = Array.prototype.slice.call(arguments);
+                    if (hasGas) {
+                        let runner = window.google.script.run;
+                        if (typeof successCb === 'function') runner = runner.withSuccessHandler(successCb);
+                        if (typeof failureCb === 'function') runner = runner.withFailureHandler(failureCb);
+                        if (typeof runner[prop] === 'function') {
+                            return runner[prop].apply(runner, args);
+                        }
+                    }
+
+                    let externalGasUrl = resolveExternalGasApiUrl();
+                    if (externalGasUrl && typeof fetch === 'function') {
+                        return callExternalGasApi(externalGasUrl, String(prop), args, successCb, failureCb);
+                    }
+
+                    setTimeout(function () {
+                        let isHostedHttp = (typeof window !== 'undefined' && window.location && /^https?:/i.test(window.location.protocol) && !/^(localhost|127\.0\.0\.1)$/i.test(window.location.hostname || ''));
+                        if (prop === 'getPengaturanSistem') {
+                            if (typeof successCb === 'function') {
+                                successCb(JSON.stringify({ status: 'success', data: appState.systemSettings }));
+                            }
+                        } else if (prop === 'getRealtimeSyncState') {
+                            if (typeof successCb === 'function') {
+                                successCb(JSON.stringify({ status: 'success', versionSig: 'preview' }));
+                            }
+                        } else if (typeof failureCb === 'function') {
+                            failureCb({
+                                message: isHostedHttp
+                                    ? 'URL API Google Apps Script (GAS_API_URL) belum dikonfigurasi pada Vercel Environment Variables atau gas-config.json.'
+                                    : 'Lingkungan Preview Canvas: Hubungkan ke Google Apps Script untuk mengakses database.'
+                            });
+                        } else if (typeof successCb === 'function') {
+                            successCb(JSON.stringify({
+                                status: 'error',
+                                message: isHostedHttp
+                                    ? 'URL API Google Apps Script (GAS_API_URL) belum dikonfigurasi pada Vercel.'
+                                    : 'Aplikasi sedang berjalan dalam mode pratinjau lokal. Deploy di Google Apps Script untuk terhubung ke Spreadsheet.'
+                            }));
+                        }
+                    }, 50);
+                };
+            }
+        });
+    }
+
+    const api = createGasApiRunner(null, null);
+
+    // ==========================================
+    // 2. MESIN AUDIO PERINGATAN ANTI-CURANG (BRICKWALL GAIN BOOST 450%, LOCK & CONTINUOUS ALARM)
+    // ==========================================
+    let violationAudioCtx = null;
+    let activeViolationAudioEl = null;
+    let activeViolationMediaSource = null;
+    let activeViolationOscNodes = [];
+    let activeOscStopTimer = null;
+    let activeViolationLoopTimer = null;
+    let activeViolationVibrateTimer = null;
+    let activeViolationStrobeTimer = null;
+    let isViolationAlarmLockedActive = false;
+
+    function notifyAndroidBridgeExamLock(isLocked) {
+        try {
+            if (typeof window !== 'undefined' && window.AndroidExamBridge && typeof window.AndroidExamBridge.setExamLock === 'function') {
+                window.AndroidExamBridge.setExamLock(!!isLocked);
+            }
+        } catch (e) { }
+    }
+
+    function notifyAndroidBridgeHardAlarm(shouldPlay) {
+        try {
+            if (typeof window !== 'undefined' && window.AndroidExamBridge) {
+                if (shouldPlay && typeof window.AndroidExamBridge.triggerHardAlarm === 'function') {
+                    window.AndroidExamBridge.triggerHardAlarm();
+                } else if (!shouldPlay && typeof window.AndroidExamBridge.stopHardAlarm === 'function') {
+                    window.AndroidExamBridge.stopHardAlarm();
+                }
+            }
+        } catch (e) { }
+    }
+
+    function lockViolationMediaSession() {
+        try {
+            if (typeof navigator === 'undefined' || !('mediaSession' in navigator) || !navigator.mediaSession) return;
+            navigator.mediaSession.playbackState = 'playing';
+            if (typeof navigator.mediaSession.setActionHandler === 'function') {
+                ['pause', 'stop', 'seekbackward', 'seekforward', 'previoustrack', 'nexttrack'].forEach(function (act) {
+                    try {
+                        navigator.mediaSession.setActionHandler(act, function () {
+                            if (!isViolationAlarmLockedActive) return;
+                            try {
+                                navigator.mediaSession.playbackState = 'playing';
+                            } catch (errMs) { }
+                            if (activeViolationAudioEl) {
+                                try {
+                                    activeViolationAudioEl.muted = false;
+                                    activeViolationAudioEl.volume = 1.0;
+                                    activeViolationAudioEl.play().catch(function () { });
+                                } catch (errEl) { }
+                            }
+                            notifyAndroidBridgeHardAlarm(true);
+                        });
+                    } catch (eAct) { }
+                });
+            }
+        } catch (e) { }
+    }
+
+    function releaseViolationMediaSession() {
+        try {
+            if (typeof navigator === 'undefined' || !('mediaSession' in navigator) || !navigator.mediaSession) return;
+            navigator.mediaSession.playbackState = 'none';
+            if (typeof navigator.mediaSession.setActionHandler === 'function') {
+                ['pause', 'stop', 'seekbackward', 'seekforward', 'previoustrack', 'nexttrack'].forEach(function (act) {
+                    try {
+                        navigator.mediaSession.setActionHandler(act, null);
+                    } catch (eAct) { }
+                });
+            }
+        } catch (e) { }
+    }
+
+    function getViolationWebAudioContext() {
+        try {
+            let AudioCtx = window.AudioContext || window.webkitAudioContext;
+            if (!AudioCtx) return null;
+            if (!violationAudioCtx) {
+                violationAudioCtx = new AudioCtx();
+            }
+            if (violationAudioCtx.state === 'suspended') {
+                violationAudioCtx.resume().catch(function () { });
+            }
+            return violationAudioCtx;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    // Brickwall Preamp Gain Boost (450%) + Dynamics Compressor Limiter agar suara keluar maksimal pada speaker HP/laptop meski volume kecil
+    function createBoostedAudioMaster(ctx, boostGainVal = 4.5) {
+        let now = ctx.currentTime;
+        let preampGain = ctx.createGain();
+        preampGain.gain.setValueAtTime(boostGainVal, now);
+
+        let compressor = ctx.createDynamicsCompressor();
+        compressor.threshold.setValueAtTime(-30, now);
+        compressor.knee.setValueAtTime(6, now);
+        compressor.ratio.setValueAtTime(20, now);
+        compressor.attack.setValueAtTime(0.001, now);
+        compressor.release.setValueAtTime(0.12, now);
+
+        preampGain.connect(compressor);
+        compressor.connect(ctx.destination);
+        activeViolationOscNodes.push(preampGain, compressor);
+        return preampGain;
+    }
+
+    function startVisualStrobeAlert() {
+        stopVisualStrobeAlert();
+        let modalEl = document.getElementById('modalAlert');
+        if (!modalEl) return;
+        let cardEl = modalEl.firstElementChild;
+        let flashOn = false;
+
+        activeViolationStrobeTimer = setInterval(function () {
+            if (!isViolationAlarmLockedActive) {
+                stopVisualStrobeAlert();
+                return;
+            }
+            flashOn = !flashOn;
+            if (flashOn) {
+                modalEl.classList.remove('bg-slate-900/50');
+                modalEl.classList.add('bg-rose-900/80');
+                if (cardEl) cardEl.classList.add('ring-4', 'ring-rose-500');
+            } else {
+                modalEl.classList.remove('bg-rose-900/80');
+                modalEl.classList.add('bg-slate-900/50');
+                if (cardEl) cardEl.classList.remove('ring-4', 'ring-rose-500');
+            }
+        }, 380);
+    }
+
+    function stopVisualStrobeAlert() {
+        if (activeViolationStrobeTimer) {
+            clearInterval(activeViolationStrobeTimer);
+            activeViolationStrobeTimer = null;
+        }
+        let modalEl = document.getElementById('modalAlert');
+        if (modalEl) {
+            modalEl.classList.remove('bg-rose-900/80');
+            modalEl.classList.add('bg-slate-900/50');
+            let cardEl = modalEl.firstElementChild;
+            if (cardEl) cardEl.classList.remove('ring-4', 'ring-rose-500');
+        }
+    }
+
+    function triggerEmergencyVibration(pattern, continuousLoop = false) {
+        if (activeViolationVibrateTimer) {
+            clearInterval(activeViolationVibrateTimer);
+            activeViolationVibrateTimer = null;
+        }
+        let vibPattern = pattern || [600, 120, 600, 120, 800];
+        try {
+            if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+                navigator.vibrate(vibPattern);
+                if (continuousLoop) {
+                    activeViolationVibrateTimer = setInterval(function () {
+                        if (!isViolationAlarmLockedActive) {
+                            clearInterval(activeViolationVibrateTimer);
+                            activeViolationVibrateTimer = null;
+                            return;
+                        }
+                        try {
+                            navigator.vibrate(vibPattern);
+                        } catch (err) { }
+                    }, 1850);
+                }
+            }
+        } catch (e) { }
+    }
+
+    function unlockViolationAudioEngine() {
+        try {
+            let ctx = getViolationWebAudioContext();
+            if (ctx) {
+                let buffer = ctx.createBuffer(1, 1, 22050);
+                let source = ctx.createBufferSource();
+                source.buffer = buffer;
+                source.connect(ctx.destination);
+                if (source.start) source.start(0);
+            }
+        } catch (e) { }
+
+        try {
+            if ('speechSynthesis' in window && window.speechSynthesis) {
+                window.speechSynthesis.getVoices();
+            }
+        } catch (e) { }
+    }
+
+    function stopViolationOscillatorsOnly() {
+        if (activeOscStopTimer) {
+            clearTimeout(activeOscStopTimer);
+            activeOscStopTimer = null;
+        }
+        if (activeViolationOscNodes.length > 0) {
+            activeViolationOscNodes.forEach(function (node) {
+                try {
+                    if (typeof node.stop === 'function') node.stop();
+                } catch (e) { }
+                try {
+                    if (typeof node.disconnect === 'function') node.disconnect();
+                } catch (e) { }
+            });
+            activeViolationOscNodes = [];
+        }
+    }
+
+    function stopViolationAlertAudio() {
+        isViolationAlarmLockedActive = false;
+        notifyAndroidBridgeHardAlarm(false);
+        releaseViolationMediaSession();
+        if (activeViolationLoopTimer) {
+            clearInterval(activeViolationLoopTimer);
+            activeViolationLoopTimer = null;
+        }
+        if (activeViolationVibrateTimer) {
+            clearInterval(activeViolationVibrateTimer);
+            activeViolationVibrateTimer = null;
+        }
+        stopVisualStrobeAlert();
+        stopViolationOscillatorsOnly();
+
+        if (activeViolationMediaSource) {
+            try {
+                activeViolationMediaSource.disconnect();
+            } catch (e) { }
+            activeViolationMediaSource = null;
+        }
+        if (activeViolationAudioEl) {
+            let elToStop = activeViolationAudioEl;
+            activeViolationAudioEl = null;
+            try {
+                elToStop.loop = false;
+                elToStop.pause();
+                elToStop.currentTime = 0;
+            } catch (e) { }
+        }
+        try {
+            if ('speechSynthesis' in window && window.speechSynthesis) {
+                window.speechSynthesis.cancel();
+            }
+        } catch (e) { }
+        try {
+            if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+                navigator.vibrate(0);
+            }
+        } catch (e) { }
+    }
+
+    function normalizeDriveAudioStreamUrl(rawUrl) {
+        let clean = String(rawUrl || '').trim();
+        if (!clean) return '';
+        let m1 = clean.match(/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/);
+        if (m1 && m1[1]) return 'https://docs.google.com/uc?export=open&id=' + m1[1];
+        let m2 = clean.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+        if (m2 && m2[1] && clean.indexOf('google.com') !== -1) {
+            return 'https://docs.google.com/uc?export=open&id=' + m2[1];
+        }
+        return clean;
+    }
+
+    function playAttentionChimeSynthesizer(boostLevel = 4.5) {
+        let ctx = getViolationWebAudioContext();
+        if (!ctx) return;
+        try {
+            let now = ctx.currentTime;
+            let master = createBoostedAudioMaster(ctx, boostLevel);
+            let pulses = [
+                { start: 0.0, dur: 0.16, f1: 2650, f2: 3250 },
+                { start: 0.20, dur: 0.22, f1: 2850, f2: 3450 }
+            ];
+            pulses.forEach(function (p) {
+                let osc1 = ctx.createOscillator();
+                let osc2 = ctx.createOscillator();
+                let envGain = ctx.createGain();
+
+                osc1.type = 'square';
+                osc2.type = 'sawtooth';
+                osc1.frequency.setValueAtTime(p.f1, now + p.start);
+                osc2.frequency.setValueAtTime(p.f2, now + p.start);
+
+                envGain.gain.setValueAtTime(0.001, now + p.start);
+                envGain.gain.exponentialRampToValueAtTime(1.0, now + p.start + 0.02);
+                envGain.gain.setValueAtTime(1.0, now + p.start + p.dur - 0.03);
+                envGain.gain.exponentialRampToValueAtTime(0.001, now + p.start + p.dur);
+
+                osc1.connect(envGain);
+                osc2.connect(envGain);
+                envGain.connect(master);
+
+                osc1.start(now + p.start);
+                osc2.start(now + p.start);
+                osc1.stop(now + p.start + p.dur + 0.02);
+                osc2.stop(now + p.start + p.dur + 0.02);
+                activeViolationOscNodes.push(osc1, osc2, envGain);
+            });
+            activeOscStopTimer = setTimeout(function () {
+                stopViolationOscillatorsOnly();
+            }, 520);
+        } catch (e) { }
+    }
+
+    function playSirineSynthesizer(durationSec = 3.2) {
+        let ctx = getViolationWebAudioContext();
+        if (!ctx) return;
+        try {
+            let now = ctx.currentTime;
+            let master = createBoostedAudioMaster(ctx, 4.5);
+
+            let oscPrimary = ctx.createOscillator();
+            let oscHarmonic = ctx.createOscillator();
+            let harmonicMix = ctx.createGain();
+            let envGain = ctx.createGain();
+
+            oscPrimary.type = 'sawtooth';
+            oscHarmonic.type = 'square';
+            oscPrimary.frequency.setValueAtTime(2100, now);
+            oscHarmonic.frequency.setValueAtTime(2750, now);
+            harmonicMix.gain.setValueAtTime(0.85, now);
+
+            let step = 0.24;
+            let t = now;
+            let high = true;
+            while (t < now + durationSec) {
+                let nextT = Math.min(t + step, now + durationSec);
+                oscPrimary.frequency.linearRampToValueAtTime(high ? 3200 : 2100, nextT);
+                oscHarmonic.frequency.linearRampToValueAtTime(high ? 3520 : 2750, nextT);
+                high = !high;
+                t += step;
+            }
+
+            envGain.gain.setValueAtTime(0.001, now);
+            envGain.gain.exponentialRampToValueAtTime(1.0, now + 0.03);
+            envGain.gain.setValueAtTime(1.0, Math.max(now + 0.1, now + durationSec - 0.10));
+            envGain.gain.exponentialRampToValueAtTime(0.001, now + durationSec);
+
+            oscPrimary.connect(envGain);
+            oscHarmonic.connect(harmonicMix);
+            harmonicMix.connect(envGain);
+            envGain.connect(master);
+
+            oscPrimary.start(now);
+            oscHarmonic.start(now);
+            oscPrimary.stop(now + durationSec + 0.04);
+            oscHarmonic.stop(now + durationSec + 0.04);
+
+            activeViolationOscNodes.push(oscPrimary, oscHarmonic, harmonicMix, envGain);
+            activeOscStopTimer = setTimeout(function () {
+                stopViolationOscillatorsOnly();
+            }, (durationSec + 0.08) * 1000);
+        } catch (e) { }
+    }
+
+    function playBelSynthesizer() {
+        let ctx = getViolationWebAudioContext();
+        if (!ctx) return;
+        try {
+            let now = ctx.currentTime;
+            let master = createBoostedAudioMaster(ctx, 4.5);
+            let notes = [
+                { start: 0.0, dur: 0.24, f1: 2680, f2: 3320 },
+                { start: 0.30, dur: 0.24, f1: 2980, f2: 3520 },
+                { start: 0.60, dur: 0.52, f1: 2680, f2: 3320 }
+            ];
+            notes.forEach(function (n) {
+                let osc1 = ctx.createOscillator();
+                let osc2 = ctx.createOscillator();
+                let subMix = ctx.createGain();
+                let envGain = ctx.createGain();
+
+                osc1.type = 'square';
+                osc2.type = 'sawtooth';
+                osc1.frequency.setValueAtTime(n.f1, now + n.start);
+                osc2.frequency.setValueAtTime(n.f2, now + n.start);
+                subMix.gain.setValueAtTime(0.85, now + n.start);
+
+                envGain.gain.setValueAtTime(0.001, now + n.start);
+                envGain.gain.exponentialRampToValueAtTime(1.0, now + n.start + 0.02);
+                envGain.gain.setValueAtTime(1.0, now + n.start + n.dur - 0.04);
+                envGain.gain.exponentialRampToValueAtTime(0.001, now + n.start + n.dur);
+
+                osc1.connect(envGain);
+                osc2.connect(subMix);
+                subMix.connect(envGain);
+                envGain.connect(master);
+
+                osc1.start(now + n.start);
+                osc2.start(now + n.start);
+                osc1.stop(now + n.start + n.dur + 0.03);
+                osc2.stop(now + n.start + n.dur + 0.03);
+                activeViolationOscNodes.push(osc1, osc2, subMix, envGain);
+            });
+            activeOscStopTimer = setTimeout(function () {
+                stopViolationOscillatorsOnly();
+            }, 1300);
+        } catch (e) { }
+    }
+
+    function playTtsWarning(customText) {
+        let textToSpeak = String(customText || '').trim() || 'Peringatan! Dilarang keluar dari halaman ujian atau mencontek!';
+        playAttentionChimeSynthesizer(4.5);
+        try {
+            if ('speechSynthesis' in window && window.speechSynthesis) {
+                window.speechSynthesis.cancel();
+                let utter = new SpeechSynthesisUtterance(textToSpeak);
+                utter.lang = 'id-ID';
+                utter.rate = 1.0;
+                utter.pitch = 1.12;
+                utter.volume = 1.0;
+
+                let voices = window.speechSynthesis.getVoices() || [];
+                let idVoice = voices.find(function (v) {
+                    return v.lang && v.lang.toLowerCase().indexOf('id') === 0;
+                });
+                if (idVoice) utter.voice = idVoice;
+
+                utter.onerror = function () {
+                    playBelSynthesizer();
+                };
+                window.speechSynthesis.speak(utter);
+                return;
+            }
+        } catch (e) { }
+        playBelSynthesizer();
+    }
+
+    function playViolationAlertAudio(overrideConfig, loopUntilAck = false) {
+        let cfg = Object.assign({}, appState.systemSettings || {}, overrideConfig || {});
+        let jenis = String(cfg.Jenis_Suara_Pelanggaran || 'sirine').trim().toLowerCase();
+        let teksTts = String(cfg.Teks_Suara_Pelanggaran || 'Peringatan! Dilarang keluar dari halaman ujian atau mencontek!').trim();
+        let customUrl = String(cfg.Audio_Kustom_Pelanggaran || '').trim();
+
+        stopViolationAlertAudio();
+
+        if (jenis === 'off' || jenis === 'nonaktif') {
+            return;
+        }
+
+        if (loopUntilAck) {
+            isViolationAlarmLockedActive = true;
+            lockViolationMediaSession();
+            notifyAndroidBridgeHardAlarm(true);
+            startVisualStrobeAlert();
+            triggerEmergencyVibration([600, 120, 600, 120, 800], true);
+        } else {
+            triggerEmergencyVibration([450, 120, 450, 120, 600], false);
+        }
+
+        function triggerSingleAlarmCycle() {
+            stopViolationOscillatorsOnly();
+
+            if (jenis === 'bel') {
+                playBelSynthesizer();
+                return;
+            }
+
+            if (jenis === 'tts') {
+                playTtsWarning(teksTts);
+                return;
+            }
+
+            if (jenis === 'custom' && customUrl) {
+                try {
+                    let streamUrl = normalizeDriveAudioStreamUrl(customUrl);
+                    let audioEl = new Audio(streamUrl);
+                    audioEl.volume = 1.0;
+                    audioEl.muted = false;
+                    audioEl.loop = !!loopUntilAck;
+                    activeViolationAudioEl = audioEl;
+
+                    // Kunci agar volume pemutar tidak bisa dikecilkan atau di-mute oleh kontrol media
+                    audioEl.addEventListener('volumechange', function () {
+                        if (audioEl.muted || audioEl.volume < 1.0) {
+                            try {
+                                audioEl.muted = false;
+                                audioEl.volume = 1.0;
+                            } catch (e) { }
+                        }
+                    });
+
+                    // Paksa lanjutkan pemutaran apabila di-pause dari notifikasi/tombol headset selama alarm terkunci
+                    audioEl.addEventListener('pause', function () {
+                        if (isViolationAlarmLockedActive && activeViolationAudioEl === audioEl) {
+                            audioEl.play().catch(function () {
+                                playSirineSynthesizer(3.2);
+                            });
+                        }
+                    });
+
+                    if (streamUrl.indexOf('data:') === 0) {
+                        try {
+                            let ctx = getViolationWebAudioContext();
+                            if (ctx && typeof ctx.createMediaElementSource === 'function') {
+                                let mediaSrc = ctx.createMediaElementSource(audioEl);
+                                let master = createBoostedAudioMaster(ctx, 4.2);
+                                mediaSrc.connect(master);
+                                activeViolationMediaSource = mediaSrc;
+                            }
+                        } catch (boostErr) { }
+                    } else {
+                        playAttentionChimeSynthesizer(4.2);
+                    }
+
+                    audioEl.onerror = function () {
+                        playSirineSynthesizer(3.2);
+                    };
+                    let playPromise = audioEl.play();
+                    if (playPromise && typeof playPromise.catch === 'function') {
+                        playPromise.catch(function () {
+                            playSirineSynthesizer(3.2);
+                        });
+                    }
+                    return;
+                } catch (e) {
+                    playSirineSynthesizer(3.2);
+                    return;
+                }
+            }
+
+            playSirineSynthesizer(3.2);
+        }
+
+        triggerSingleAlarmCycle();
+
+        if (loopUntilAck && jenis !== 'custom') {
+            let repeatIntervalMs = (jenis === 'bel') ? 1500 : ((jenis === 'tts') ? 4200 : 3300);
+            activeViolationLoopTimer = setInterval(function () {
+                if (!isViolationAlarmLockedActive) {
+                    clearInterval(activeViolationLoopTimer);
+                    activeViolationLoopTimer = null;
+                    return;
+                }
+                triggerSingleAlarmCycle();
+            }, repeatIntervalMs);
+        }
+    }
+
+    // ==========================================
+    // 3. CLIENT CACHE, DEBOUNCE, PREFETCH & REAL-TIME SYNC ENGINE
+    // ==========================================
+    function getClientCacheEntry(key, staleMs = 60000, expireMs = 900000) {
+        let now = Date.now();
+        let mem = appState.clientCache[key];
+        if (mem && (now - mem.ts) <= expireMs) {
+            return { data: mem.data, isStale: (now - mem.ts) > staleMs };
+        }
+        try {
+            let raw = window.localStorage.getItem(PERSISTENT_CACHE_PREFIX + key);
+            if (raw) {
+                let parsed = JSON.parse(raw);
+                if (parsed && (now - parsed.ts) <= expireMs) {
+                    appState.clientCache[key] = parsed;
+                    return { data: parsed.data, isStale: (now - parsed.ts) > staleMs };
+                }
+            }
+        } catch (e) { }
+        return null;
+    }
+
+    function setClientCache(key, data) {
+        let entry = { ts: Date.now(), data: data };
+        appState.clientCache[key] = entry;
+        try {
+            let serialized = JSON.stringify(entry);
+            if (serialized.length <= 200000) {
+                window.localStorage.setItem(PERSISTENT_CACHE_PREFIX + key, serialized);
+            }
+        } catch (e) { }
+    }
+
+    function invalidateClientCache(prefix) {
+        let p = String(prefix || '');
+        Object.keys(appState.clientCache).forEach(function (k) {
+            if (!p || k.indexOf(p) === 0) {
+                delete appState.clientCache[k];
+            }
+        });
+        try {
+            let toRemove = [];
+            for (let i = 0; i < window.localStorage.length; i++) {
+                let storageKey = window.localStorage.key(i) || '';
+                if (storageKey.indexOf(PERSISTENT_CACHE_PREFIX) === 0) {
+                    let logicalKey = storageKey.substring(PERSISTENT_CACHE_PREFIX.length);
+                    if (!p || logicalKey.indexOf(p) === 0) {
+                        toRemove.push(storageKey);
+                    }
+                }
+            }
+            toRemove.forEach(function (rk) { window.localStorage.removeItem(rk); });
+        } catch (e) { }
+    }
+
+    function debounceAction(timerKey, fn, delayMs = 300) {
+        if (appState.debounceTimers[timerKey]) {
+            clearTimeout(appState.debounceTimers[timerKey]);
+        }
+        appState.debounceTimers[timerKey] = setTimeout(function () {
+            if (typeof fn === 'function') fn();
+        }, delayMs);
+    }
+
+    function prefetchAdminMenu(menuId) {
+        if (!appState.currentUser || appState.currentUser.role !== 'admin') return;
+        let now = Date.now();
+        let lastPrefetch = appState.prefetchTimestamps[menuId] || 0;
+        if (now - lastPrefetch < 25000) return;
+        appState.prefetchTimestamps[menuId] = now;
+
+        if (menuId === 'overview' && typeof loadAdminOverview === 'function') {
+            loadAdminOverview(false, true);
+        } else if (menuId === 'users' && typeof loadAdminUsers === 'function') {
+            loadAdminUsers(false, true);
+        } else if (menuId === 'mapel' && typeof loadAdminMapel === 'function') {
+            loadAdminMapel(false, true);
+        } else if (menuId === 'exams') {
+            if (appState.adminExamSubTab === 'soal' && typeof loadAdminSoal === 'function') {
+                loadAdminSoal(false, true);
+            } else if (typeof loadAdminUjian === 'function') {
+                loadAdminUjian(false, true);
+            }
+        } else if (menuId === 'results' && typeof loadAdminHasil === 'function') {
+            loadAdminHasil(false, true);
+        }
+    }
+
+    function startRealtimeSyncEngine() {
+        stopRealtimeSyncEngine();
+        if (!appState.currentUser || appState.isExamActive) return;
+        appState.realtimeSyncInterval = setInterval(function () {
+            runRealtimeSyncTick(false);
+        }, REALTIME_SYNC_INTERVAL_MS);
+    }
+
+    function stopRealtimeSyncEngine() {
+        if (appState.realtimeSyncInterval) {
+            clearInterval(appState.realtimeSyncInterval);
+            appState.realtimeSyncInterval = null;
+        }
+    }
+
+    function runRealtimeSyncTick(forceImmediate = false) {
+        if (!appState.currentUser || appState.isExamActive) return;
+        if (document.hidden && !forceImmediate) return;
+        if (appState.realtimeSyncInFlight) return;
+
+        appState.realtimeSyncInFlight = true;
+        let payload = {
+            role: appState.currentUser.role || '',
+            namaSiswa: appState.currentUser.nama || '',
+            kelas: appState.currentUser.kelas || ''
+        };
+
+        api.withSuccessHandler(function (response) {
+            appState.realtimeSyncInFlight = false;
+            try {
+                let res = JSON.parse(response);
+                if (res.status !== 'success') return;
+                if (res.serverTimeWib) syncServerTimeWib(res.serverTimeWib);
+
+                if (res.completedUjianIds && typeof res.completedUjianIds === 'object') {
+                    appState.completedUjianIds = Object.assign({}, appState.completedUjianIds, res.completedUjianIds);
+                }
+
+                let prevSig = appState.lastRealtimeVersions;
+                appState.lastRealtimeVersions = res.versionSig || null;
+
+                if (prevSig && res.versionSig && prevSig !== res.versionSig) {
+                    invalidateClientCache('');
+                    appState.allExistingUjianForCheck = [];
+                    if (appState.currentUser.role === 'admin' && typeof forceRefreshAdminActiveView === 'function' && !appState.adminQuickEditExamId) {
+                        forceRefreshAdminActiveView(true);
+                    } else if (appState.currentUser.role === 'guru' && typeof fetchGuruMasterData === 'function') {
+                        fetchGuruMasterData(true, true);
+                        if (appState.guruActiveStep === 'workspace' && appState.guruWorkspaceTab === 'nilai' && typeof loadGuruWorkspaceNilai === 'function') {
+                            loadGuruWorkspaceNilai(true, true);
+                        } else if (appState.guruActiveStep === 'workspace' && appState.guruWorkspaceTab === 'ujian' && typeof loadGuruWorkspaceUjian === 'function') {
+                            loadGuruWorkspaceUjian(true, true);
+                        } else if (appState.guruActiveStep === 'workspace' && appState.guruWorkspaceTab === 'soal' && typeof loadGuruWorkspaceSoal === 'function') {
+                            loadGuruWorkspaceSoal(true, true);
+                        } else if (appState.guruActiveStep === 'mapel' && appState.guruKelasSubTab === 'siswa' && typeof fetchGuruKelasSiswa === 'function') {
+                            fetchGuruKelasSiswa(true, true);
+                        }
+                    } else if (appState.currentUser.role === 'siswa' && typeof fetchSiswaData === 'function') {
+                        fetchSiswaData(true, true);
+                    }
+                }
+            } catch (e) { }
+        }).withFailureHandler(function () {
+            appState.realtimeSyncInFlight = false;
+        }).getRealtimeSyncState(JSON.stringify(payload));
+    }
+
+    // ==========================================
+    // 4. HELPER FORMATTING, PAGINASI, PAKET & JADWAL WAKTU WIB
+    // ==========================================
+    function escapeHtml(str) {
+        if (str === undefined || str === null) return '';
+        return String(str)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    function escapeJsAttr(str) {
+        if (str === undefined || str === null) return '';
+        return String(str)
+            .replace(/\\/g, '\\\\')
+            .replace(/'/g, "\\'")
+            .replace(/"/g, '&quot;')
+            .replace(/\r/g, '')
+            .replace(/\n/g, ' ');
+    }
+
+    function renderTableSkeleton(colCount = 5, rowCount = 4) {
+        let html = '';
+        for (let r = 0; r < rowCount; r++) {
+            html += '<tr class="animate-pulse">';
+            for (let c = 0; c < colCount; c++) {
+                html += '<td class="px-6 py-4"><div class="h-3.5 bg-slate-200/80 rounded-lg w-3/4"></div></td>';
+            }
+            html += '</tr>';
+        }
+        return html;
+    }
+
+    function renderTableSkeletonIfEmptyOrSwitching(tbody, colCount, rowCount, silent, forceRefresh) {
+        if (!tbody || silent) return;
+        if (forceRefresh && tbody.children.length > 0 && !tbody.querySelector('.animate-pulse')) {
+            return;
+        }
+        tbody.innerHTML = renderTableSkeleton(colCount, rowCount);
+    }
+
+    function renderPaginationBar(containerId, pagination, goPageFnName, changeLimitFnName) {
+        let container = document.getElementById(containerId);
+        if (!container) return;
+        if (!pagination || pagination.totalItems <= 0) {
+            container.innerHTML = '';
+            return;
+        }
+
+        let page = pagination.page || 1;
+        let totalPages = pagination.totalPages || 1;
+        let totalItems = pagination.totalItems || 0;
+        let limit = pagination.limit || 15;
+        let startItem = ((page - 1) * limit) + 1;
+        let endItem = Math.min(page * limit, totalItems);
+
+        let prevDisabled = page <= 1 ? 'disabled opacity-40 cursor-not-allowed' : 'hover:bg-[#3B9A9C] hover:text-white';
+        let nextDisabled = page >= totalPages ? 'disabled opacity-40 cursor-not-allowed' : 'hover:bg-[#3B9A9C] hover:text-white';
+
+        container.innerHTML =
+            '<div class="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">' +
+            '<div>Menampilkan <strong class="text-slate-700">' + startItem + '–' + endItem + '</strong> dari <strong class="text-slate-700">' + totalItems + '</strong> data</div>' +
+            '<div class="flex items-center space-x-2">' +
+            '<select onchange="' + changeLimitFnName + '(parseInt(this.value, 10))" class="border border-slate-200 rounded-lg px-2 py-1 bg-white text-xs font-bold text-slate-600 outline-none">' +
+            '<option value="15"' + (limit === 15 ? ' selected' : '') + '>15 / hal</option>' +
+            '<option value="30"' + (limit === 30 ? ' selected' : '') + '>30 / hal</option>' +
+            '<option value="50"' + (limit === 50 ? ' selected' : '') + '>50 / hal</option>' +
+            '</select>' +
+            '<button type="button" onclick="' + goPageFnName + '(' + (page - 1) + ')" ' + (page <= 1 ? 'disabled' : '') + ' class="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-600 font-bold transition-colors ' + prevDisabled + '"><i class="fas fa-chevron-left"></i></button>' +
+            '<span class="font-bold text-slate-700 px-1.5">Hal ' + page + ' / ' + totalPages + '</span>' +
+            '<button type="button" onclick="' + goPageFnName + '(' + (page + 1) + ')" ' + (page >= totalPages ? 'disabled' : '') + ' class="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-600 font-bold transition-colors ' + nextDisabled + '"><i class="fas fa-chevron-right"></i></button>' +
+            '</div>' +
+            '</div>';
+    }
+
+    function normalizeTingkatKelasFrontend(rawKelas) {
+        let val = String(rawKelas || '').trim();
+        if (!val) return '';
+        if (/^\d+$/.test(val)) return 'Kelas ' + val;
+        if (/^kelas\s+\d+$/i.test(val)) {
+            let num = val.replace(/[^0-9]/g, '');
+            return 'Kelas ' + num;
+        }
+        return val;
+    }
+
+    function getPaketInfoFrontend(rawKelas) {
+        let norm = normalizeTingkatKelasFrontend(rawKelas).toLowerCase();
+        if (norm === 'kelas 4' || norm === 'kelas 5' || norm === 'kelas 6') {
+            return { code: 'PAKET_A', label: 'Paket A', order: 1 };
+        }
+        if (norm === 'kelas 7' || norm === 'kelas 8' || norm === 'kelas 9') {
+            return { code: 'PAKET_B', label: 'Paket B', order: 2 };
+        }
+        if (norm === 'kelas 10' || norm === 'kelas 11' || norm === 'kelas 12') {
+            return { code: 'PAKET_C', label: 'Paket C', order: 3 };
+        }
+        return { code: 'UMUM', label: 'Umum', order: 9 };
+    }
+
+    function getPaketLabelByKelas(rawKelas) {
+        return getPaketInfoFrontend(rawKelas).label;
+    }
+
+    function getKelasSortOrderFrontend(rawKelas) {
+        let norm = normalizeTingkatKelasFrontend(rawKelas).toLowerCase();
+        let match = norm.match(/^kelas\s+(\d+)$/);
+        return match ? parseInt(match[1], 10) : 999;
+    }
+
+    function normalizeDriveImageDisplayUrl(rawUrl) {
+        let clean = String(rawUrl || '').trim();
+        if (!clean) return '';
+        if (clean.indexOf('data:') === 0) return clean;
+        let m1 = clean.match(/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/);
+        if (m1 && m1[1]) return 'https://lh3.googleusercontent.com/d/' + m1[1];
+        let m2 = clean.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+        if (m2 && m2[1] && clean.indexOf('google.com') !== -1) {
+            return 'https://lh3.googleusercontent.com/d/' + m2[1];
+        }
+        return clean;
+    }
+
+    function hitungNilaiProporsionalFrontend(jumlahBenar, totalSoal, fallbackNilai) {
+        let total = parseInt(totalSoal, 10);
+        let benar = parseInt(jumlahBenar, 10);
+        let nilai = 0;
+        if (!isNaN(total) && total > 0 && !isNaN(benar) && benar >= 0) {
+            let benarTerkunci = Math.min(benar, total);
+            nilai = Math.round((benarTerkunci / total) * 100);
+        } else {
+            let parsedFallback = parseFloat(fallbackNilai);
+            nilai = isNaN(parsedFallback) ? 0 : Math.round(parsedFallback);
+        }
+        if (nilai > 100) nilai = 100;
+        if (nilai < 0) nilai = 0;
+        return nilai;
+    }
+
+    function syncServerTimeWib(serverTimeStr) {
+        if (!serverTimeStr) return;
+        let m = String(serverTimeStr).trim().match(/^(\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2}):(\d{2})$/);
+        if (!m) return;
+        let serverUtcMs = Date.UTC(
+            parseInt(m[1], 10),
+            parseInt(m[2], 10) - 1,
+            parseInt(m[3], 10),
+            parseInt(m[4], 10) - 7,
+            parseInt(m[5], 10),
+            parseInt(m[6], 10)
+        );
+        if (!isNaN(serverUtcMs)) {
+            appState.serverTimeOffsetMs = serverUtcMs - Date.now();
+        }
+    }
+
+    function getCurrentWibParts() {
+        let wibNow = new Date(Date.now() + (appState.serverTimeOffsetMs || 0) + (7 * 3600 * 1000));
+        let days = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+        return {
+            year: wibNow.getUTCFullYear(),
+            month: wibNow.getUTCMonth() + 1,
+            day: wibNow.getUTCDate(),
+            hour: wibNow.getUTCHours(),
+            minute: wibNow.getUTCMinutes(),
+            second: wibNow.getUTCSeconds(),
+            dayName: days[wibNow.getUTCDay()] || 'Senin',
+            nowWibMs: Date.UTC(
+                wibNow.getUTCFullYear(),
+                wibNow.getUTCMonth(),
+                wibNow.getUTCDate(),
+                wibNow.getUTCHours(),
+                wibNow.getUTCMinutes(),
+                wibNow.getUTCSeconds()
+            )
+        };
+    }
+
+    function getIndonesianDayNameFrontend(dateStr) {
+        let m = String(dateStr || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+        if (!m) return '';
+        let dt = new Date(parseInt(m[1], 10), parseInt(m[2], 10) - 1, parseInt(m[3], 10));
+        if (isNaN(dt.getTime())) return '';
+        let days = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+        return days[dt.getDay()] || '';
+    }
+
+    function formatJadwalUjianDisplay(u) {
+        if (!u) return '';
+        let hari = (u.Hari_Ujian && u.Hari_Ujian !== '-') ? String(u.Hari_Ujian).trim() : '';
+        let tgl = (u.Tanggal_Ujian && u.Tanggal_Ujian !== '-') ? String(u.Tanggal_Ujian).trim() : '';
+        let waktu = (u.Waktu_Ujian && u.Waktu_Ujian !== '-') ? String(u.Waktu_Ujian).trim() : '';
+
+        let parts = [];
+        if (hari && tgl) parts.push(hari + ', ' + tgl);
+        else if (hari) parts.push(hari);
+        else if (tgl) parts.push(tgl);
+        if (waktu) parts.push(waktu + ' WIB');
+        return parts.join(' • ');
+    }
+
+    function evaluateJadwalUjianStatusFrontend(u) {
+        let nowP = getCurrentWibParts();
+        let rawTanggal = (u && u.Tanggal_Ujian && u.Tanggal_Ujian !== '-') ? String(u.Tanggal_Ujian).trim() : '';
+        let rawHari = (u && u.Hari_Ujian && u.Hari_Ujian !== '-') ? String(u.Hari_Ujian).trim() : '';
+        let rawWaktu = (u && u.Waktu_Ujian && u.Waktu_Ujian !== '-') ? String(u.Waktu_Ujian).trim() : '';
+        let durasiMenit = (u && !isNaN(parseInt(u.Durasi_Menit, 10))) ? parseInt(u.Durasi_Menit, 10) : 60;
+
+        let hasDate = false;
+        let tYear = nowP.year;
+        let tMonth = nowP.month;
+        let tDay = nowP.day;
+
+        if (rawTanggal) {
+            let isoM = rawTanggal.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+            let dmyM = rawTanggal.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+            if (isoM) {
+                hasDate = true;
+                tYear = parseInt(isoM[1], 10);
+                tMonth = parseInt(isoM[2], 10);
+                tDay = parseInt(isoM[3], 10);
+            } else if (dmyM) {
+                hasDate = true;
+                tDay = parseInt(dmyM[1], 10);
+                tMonth = parseInt(dmyM[2], 10);
+                tYear = parseInt(dmyM[3], 10);
+            }
+        }
+
+        let hasTime = false;
+        let startHour = 0;
+        let startMin = 0;
+        let endHour = 23;
+        let endMin = 59;
+
+        if (rawWaktu) {
+            let timeMatches = rawWaktu.match(/(\d{1,2})[:.](\d{2})/g);
+            if (timeMatches && timeMatches.length >= 1) {
+                hasTime = true;
+                let sParts = timeMatches[0].split(/[:.]/);
+                startHour = parseInt(sParts[0], 10);
+                startMin = parseInt(sParts[1], 10);
+
+                if (timeMatches.length >= 2) {
+                    let eParts = timeMatches[1].split(/[:.]/);
+                    endHour = parseInt(eParts[0], 10);
+                    endMin = parseInt(eParts[1], 10);
+                } else {
+                    let totalEnd = (startHour * 60) + startMin + durasiMenit;
+                    endHour = Math.min(23, Math.floor(totalEnd / 60));
+                    endMin = (totalEnd >= 24 * 60) ? 59 : (totalEnd % 60);
+                }
+            }
+        }
+
+        let jadwalLabel = formatJadwalUjianDisplay(u);
+
+        if (!hasDate && !hasTime) {
+            return { code: 'TANPA_BATAS_WAKTU', canStart: true, countdownText: '', message: '' };
+        }
+
+        if (hasDate && !hasTime) {
+            let nowCode = (nowP.year * 10000) + (nowP.month * 100) + nowP.day;
+            let targetCode = (tYear * 10000) + (tMonth * 100) + tDay;
+            if (nowCode < targetCode) {
+                return {
+                    code: 'BELUM_DIMULAI',
+                    canStart: false,
+                    countdownText: rawTanggal,
+                    message: 'Ujian belum dimulai! Ujian ini dijadwalkan pada ' + (jadwalLabel || rawTanggal) + '.'
+                };
+            }
+            if (nowCode > targetCode) {
+                return {
+                    code: 'JADWAL_BERAKHIR',
+                    canStart: false,
+                    countdownText: '',
+                    message: 'Jadwal ujian telah berakhir! Ujian ini dilaksanakan pada ' + (jadwalLabel || rawTanggal) + '.'
+                };
+            }
+            return { code: 'SEDANG_BERLANGSUNG', canStart: true, countdownText: '', message: '' };
+        }
+
+        if (!hasDate && hasTime && rawHari && rawHari.toLowerCase() !== nowP.dayName.toLowerCase()) {
+            return {
+                code: 'BELUM_DIMULAI',
+                canStart: false,
+                countdownText: rawHari,
+                message: 'Ujian belum dimulai! Jadwal ujian ini adalah setiap hari ' + (jadwalLabel || rawHari) + '.'
+            };
+        }
+
+        let startWibMs = Date.UTC(tYear, tMonth - 1, tDay, startHour, startMin, 0);
+        let endWibMs = Date.UTC(tYear, tMonth - 1, tDay, endHour, endMin, 0);
+        if (endWibMs <= startWibMs) {
+            endWibMs = startWibMs + (durasiMenit * 60 * 1000);
+        }
+
+        if (nowP.nowWibMs < startWibMs) {
+            let diffSec = Math.max(1, Math.floor((startWibMs - nowP.nowWibMs) / 1000));
+            let hrs = Math.floor(diffSec / 3600);
+            let mins = Math.floor((diffSec % 3600) / 60);
+            let cdText = hrs > 24
+                ? ('H-' + Math.floor(hrs / 24) + ' hari')
+                : ('Mulai ' + (hrs > 0 ? hrs + 'j ' : '') + mins + 'm lagi');
+            return {
+                code: 'BELUM_DIMULAI',
+                canStart: false,
+                countdownText: cdText,
+                message: 'Ujian belum dimulai! Silakan masuk kembali sesuai jadwal pelaksanaan: ' + (jadwalLabel || rawWaktu + ' WIB') + '.'
+            };
+        }
+
+        if (nowP.nowWibMs >= endWibMs) {
+            return {
+                code: 'JADWAL_BERAKHIR',
+                canStart: false,
+                countdownText: '',
+                message: 'Jadwal ujian telah berakhir! Waktu pelaksanaan ujian ini adalah ' + (jadwalLabel || rawWaktu + ' WIB') + '.'
+            };
+        }
+
+        return { code: 'SEDANG_BERLANGSUNG', canStart: true, countdownText: '', message: '' };
+    }
+
+    function startSiswaScheduleTicker() {
+        stopSiswaScheduleTicker();
+        appState.siswaScheduleTickerInterval = setInterval(function () {
+            if (!appState.currentUser || appState.currentUser.role !== 'siswa' || appState.isExamActive) return;
+            if (typeof renderSiswaUjianCards === 'function' && appState.siswaSubView === 'list') {
+                renderSiswaUjianCards();
+            }
+            if (typeof renderSiswaScheduleView === 'function' && appState.siswaSubView === 'jadwal') {
+                renderSiswaScheduleView();
+            }
+        }, 5000);
+    }
+
+    function stopSiswaScheduleTicker() {
+        if (appState.siswaScheduleTickerInterval) {
+            clearInterval(appState.siswaScheduleTickerInterval);
+            appState.siswaScheduleTickerInterval = null;
+        }
+    }
+
+    // ==========================================
+    // 5. NAVIGASI TAMPILAN, RIWAYAT TOMBOL BACK HP (GOOGLE.SCRIPT.HISTORY), AUTENTIKASI & MODAL
+    // ==========================================
+    let appNavSeq = 1;
+    let appNavStack = [{ view: 'view-role', seq: 1 }];
+    let appNavHistoryByHash = {};
+    let isRestoringNavHistory = false;
+    let isSwitchingRootView = false;
+    let isInitialBootNavSetup = false;
+    let isPoppingViaInAppBackButton = false;
+    let inAppBackTimer = null;
+    let closingPreviewTargetView = '';
+    let closingPreviewExpireAtMs = 0;
+    let gasChangeHandlerRegistered = false;
+    let gasHistoryPendingQueue = [];
+    let gasHistoryQueueTimer = null;
+    let lastGasCommitTimeMs = 0;
+    let isAtExitGuardEntry = true;
+    let mobileExitHintTimer = null;
+
+    function hasGasHistoryApi() {
+        return (
+            typeof window !== 'undefined' &&
+            window.google &&
+            window.google.script &&
+            window.google.script.history &&
+            typeof window.google.script.history.push === 'function' &&
+            typeof window.google.script.history.replace === 'function' &&
+            typeof window.google.script.history.setChangeHandler === 'function'
+        );
+    }
+
+    function showViewContainerOnly(viewId) {
+        let allViews = ['view-role', 'view-auth', 'view-admin', 'view-guru', 'view-siswa', 'view-ujian', 'view-ujian-selesai'];
+        allViews.forEach(function (id) {
+            let el = document.getElementById(id);
+            if (el) el.classList.add('hide');
+        });
+        let target = document.getElementById(viewId);
+        if (target) target.classList.remove('hide');
+        resetViewportScrollTop();
+    }
+
+    function makeNavSnapshotKey(snap) {
+        if (!snap || !snap.view) return '';
+        if (snap.view === 'view-role') return 'role';
+        if (snap.view === 'view-auth') return 'auth|' + (snap.role || 'siswa') + '|' + (snap.authMode || 'login');
+        if (snap.view === 'view-admin') {
+            return 'admin|' + (snap.menu || 'overview') + '|' + ((snap.menu === 'exams') ? (snap.examSubTab || 'ujian') : '');
+        }
+        if (snap.view === 'view-guru') {
+            return 'guru|' + (snap.step || 'kelas') + '|' + (snap.paketId || '') + '|' + (snap.kelas || '') + '|' + (snap.subTab || '') + '|' + (snap.mapelId || '') + '|' + (snap.wsTab || '') + '|' + (snap.quickType || '');
+        }
+        if (snap.view === 'view-siswa') {
+            return 'siswa|' + (snap.subView || 'home') + '|' + (snap.subject || '');
+        }
+        return String(snap.view);
+    }
+
+    function buildNavHashSlug(snap, seq) {
+        let prefix = 'nav';
+        if (snap && snap.view === 'view-role') prefix = 'beranda';
+        else if (snap && snap.view === 'view-auth') prefix = 'auth-' + (snap.role || 'siswa');
+        else if (snap && snap.view === 'view-guru') prefix = 'guru-' + (snap.step || 'kelas');
+        else if (snap && snap.view === 'view-siswa') prefix = 'siswa-' + (snap.subView || 'home');
+        else if (snap && snap.view === 'view-admin') prefix = 'admin-' + (snap.menu || 'overview');
+        else if (snap && snap.view === 'view-ujian-preview') prefix = 'preview-soal';
+        else if (snap && snap.view === 'view-ujian-selesai') prefix = 'ujian-selesai';
+        return String(prefix).replace(/[^a-zA-Z0-9_-]+/g, '') + '-' + seq;
+    }
+
+    function showMobileBackExitHint() {
+        let hintEl = document.getElementById('mobileBackExitHint');
+        if (!hintEl) return;
+        hintEl.classList.remove('hide');
+        if (mobileExitHintTimer) clearTimeout(mobileExitHintTimer);
+        mobileExitHintTimer = setTimeout(function () {
+            hideMobileBackExitHint();
+        }, 2600);
+    }
+
+    function hideMobileBackExitHint() {
+        if (mobileExitHintTimer) {
+            clearTimeout(mobileExitHintTimer);
+            mobileExitHintTimer = null;
+        }
+        let hintEl = document.getElementById('mobileBackExitHint');
+        if (hintEl) hintEl.classList.add('hide');
+    }
+
+    function rememberHistoryByHash(hashSlug, snap, seq) {
+        if (!hashSlug || !snap) return;
+        appNavHistoryByHash[String(hashSlug)] = {
+            appNavSnap: Object.assign({}, snap),
+            seq: seq
+        };
+        let keys = Object.keys(appNavHistoryByHash);
+        if (keys.length > 60) {
+            delete appNavHistoryByHash[keys[0]];
+        }
+    }
+
+    function clearPendingGasHistoryQueue() {
+        if (gasHistoryQueueTimer) {
+            clearTimeout(gasHistoryQueueTimer);
+            gasHistoryQueueTimer = null;
+        }
+        gasHistoryPendingQueue = [];
+    }
+
+    function commitHistoryEntryImmediate(entryObj, hashSlug, replaceCurrent) {
+        initAppNavigationHistory();
+        try {
+            if (typeof appState !== 'undefined' && appState.isExamActive) return;
+            lastGasCommitTimeMs = Date.now();
+            if (hasGasHistoryApi()) {
+                if (replaceCurrent) {
+                    window.google.script.history.replace(entryObj, null, hashSlug);
+                } else {
+                    window.google.script.history.push(entryObj, null, hashSlug);
+                }
+            } else if (typeof window !== 'undefined' && window.history && typeof window.history.pushState === 'function') {
+                if (replaceCurrent && typeof window.history.replaceState === 'function') {
+                    window.history.replaceState(entryObj, '', '#' + hashSlug);
+                } else {
+                    window.history.pushState(entryObj, '', '#' + hashSlug);
+                }
+            }
+        } catch (e) { }
+    }
+
+    function flushGasHistoryQueue() {
+        gasHistoryQueueTimer = null;
+        if (typeof appState !== 'undefined' && appState.isExamActive) {
+            gasHistoryPendingQueue = [];
+            return;
+        }
+        if (gasHistoryPendingQueue.length === 0) return;
+
+        let nextItem = gasHistoryPendingQueue.shift();
+        commitHistoryEntryImmediate(nextItem.entryObj, nextItem.hashSlug, nextItem.replaceCurrent);
+
+        if (gasHistoryPendingQueue.length > 0) {
+            gasHistoryQueueTimer = setTimeout(flushGasHistoryQueue, 175);
+        }
+    }
+
+    function scheduleHistoryCommit(entryObj, hashSlug, replaceCurrent) {
+        if (typeof appState !== 'undefined' && appState.isExamActive) return;
+        if (entryObj && entryObj.appNavSnap) {
+            rememberHistoryByHash(hashSlug, entryObj.appNavSnap, entryObj.seq);
+        }
+        let elapsed = Date.now() - lastGasCommitTimeMs;
+        if (gasHistoryPendingQueue.length === 0 && elapsed >= 165) {
+            commitHistoryEntryImmediate(entryObj, hashSlug, replaceCurrent);
+            return;
+        }
+        if (replaceCurrent && gasHistoryPendingQueue.length > 0) {
+            let lastQueued = gasHistoryPendingQueue[gasHistoryPendingQueue.length - 1];
+            lastQueued.entryObj = entryObj;
+            lastQueued.hashSlug = hashSlug;
+            return;
+        }
+        gasHistoryPendingQueue.push({
+            entryObj: entryObj,
+            hashSlug: hashSlug,
+            replaceCurrent: replaceCurrent
+        });
+        if (!gasHistoryQueueTimer) {
+            let waitMs = Math.max(25, 175 - elapsed);
+            gasHistoryQueueTimer = setTimeout(flushGasHistoryQueue, waitMs);
+        }
+    }
+
+    function recordAppNavSnapshot(snap, mode = false) {
+        if (!snap || !snap.view) return;
+        if (isRestoringNavHistory) return;
+        if (typeof appState !== 'undefined' && appState.isExamActive) return;
+
+        hideMobileBackExitHint();
+
+        let isRootReset = (mode === true || mode === 'root');
+        let isReplaceTop = (mode === 'replace');
+
+        if (isRootReset) {
+            clearPendingGasHistoryQueue();
+            appNavSeq++;
+            let rootEntry = Object.assign({}, snap, { seq: appNavSeq });
+            appNavStack = [rootEntry];
+
+            // Saat bootstrap awal (DOMContentLoaded), jangan memanggil push/replace sebelum user berinteraksi
+            // agar Chrome Android tidak menandai riwayat sebagai manipulasi otomatis tanpa gestur.
+            if (isInitialBootNavSetup) {
+                isAtExitGuardEntry = true;
+                return;
+            }
+
+            let rootHash = buildNavHashSlug(snap, appNavSeq);
+            let rootPayload = { appNavSnap: snap, seq: appNavSeq, key: makeNavSnapshotKey(snap), isPortalHome: true };
+            // Jika browser sedang di Entry 0 (guard), push agar Entry 0 tetap terjaga di belakang Beranda;
+            // jika sudah di Entry 1+ (mis. baru login dari view-auth), replace Entry 1 supaya hanya tersisa 1 guard.
+            let shouldReplace = !isAtExitGuardEntry;
+            isAtExitGuardEntry = false;
+            scheduleHistoryCommit(rootPayload, rootHash, shouldReplace);
+            return;
+        }
+
+        if (isSwitchingRootView) return;
+
+        let newKey = makeNavSnapshotKey(snap);
+        let topSnap = appNavStack.length > 0 ? appNavStack[appNavStack.length - 1] : null;
+
+        if (isReplaceTop) {
+            if (topSnap && makeNavSnapshotKey(topSnap) === newKey && !isAtExitGuardEntry) return;
+            appNavSeq++;
+            let repEntry = Object.assign({}, snap, { seq: appNavSeq });
+            if (appNavStack.length > 0) {
+                appNavStack[appNavStack.length - 1] = repEntry;
+            } else {
+                appNavStack = [repEntry];
+            }
+            let repHash = buildNavHashSlug(snap, appNavSeq);
+            let repPayload = { appNavSnap: snap, seq: appNavSeq, key: newKey };
+            let shouldReplaceInPlace = !isAtExitGuardEntry;
+            isAtExitGuardEntry = false;
+            scheduleHistoryCommit(repPayload, repHash, shouldReplaceInPlace);
+            return;
+        }
+
+        if (!isAtExitGuardEntry && topSnap && makeNavSnapshotKey(topSnap) === newKey) return;
+
+        // Jika masih di Entry 0 (auto-login awal atau setelah batal keluar di Beranda),
+        // pastikan layer Beranda aktif tetap tercatat di antara Entry 0 (guard) dan menu baru.
+        if (isAtExitGuardEntry) {
+            let homeSnap = getLoggedInPortalHomeSnapshot();
+            if (homeSnap) {
+                let homeKey = makeNavSnapshotKey(homeSnap);
+                if (homeKey !== newKey) {
+                    appNavSeq++;
+                    let homeSeq = appNavSeq;
+                    let homeEntry = Object.assign({}, homeSnap, { seq: homeSeq });
+                    appNavStack = [homeEntry];
+                    scheduleHistoryCommit(
+                        { appNavSnap: homeSnap, seq: homeSeq, key: homeKey, isPortalHome: true },
+                        buildNavHashSlug(homeSnap, homeSeq),
+                        false
+                    );
+                } else {
+                    appNavStack = [];
+                }
+            }
+            isAtExitGuardEntry = false;
+        }
+
+        appNavSeq++;
+        let pushedEntry = Object.assign({}, snap, { seq: appNavSeq });
+        appNavStack.push(pushedEntry);
+        if (appNavStack.length > 35) {
+            appNavStack.shift();
+        }
+        scheduleHistoryCommit(
+            { appNavSnap: snap, seq: appNavSeq, key: newKey },
+            buildNavHashSlug(snap, appNavSeq),
+            false
+        );
+    }
+
+    function ensurePortalHomeGuardOnGesture() {
+        if (!isAtExitGuardEntry) return;
+        if (isRestoringNavHistory || isSwitchingRootView || isInitialBootNavSetup) return;
+        if (typeof appState === 'undefined' || appState.isExamActive || !appState.currentUser) return;
+
+        let homeSnap = getLoggedInPortalHomeSnapshot();
+        if (!homeSnap || !isCurrentlyAtPortalHome(homeSnap)) return;
+
+        appNavSeq++;
+        let homeSeq = appNavSeq;
+        let homeEntry = Object.assign({}, homeSnap, { seq: homeSeq });
+        appNavStack = [homeEntry];
+        isAtExitGuardEntry = false;
+        hideMobileBackExitHint();
+        scheduleHistoryCommit(
+            { appNavSnap: homeSnap, seq: homeSeq, key: makeNavSnapshotKey(homeSnap), isPortalHome: true },
+            buildNavHashSlug(homeSnap, homeSeq),
+            false
+        );
+    }
+
+    function isCurrentlyAtPortalHome(homeSnap) {
+        if (!homeSnap || !homeSnap.view) return false;
+        let viewEl = document.getElementById(homeSnap.view);
+        if (!viewEl || viewEl.classList.contains('hide')) return false;
+        if (homeSnap.view === 'view-role') return true;
+        if (homeSnap.view === 'view-guru') {
+            return typeof appState !== 'undefined' && appState.guruActiveStep === 'kelas';
+        }
+        if (homeSnap.view === 'view-siswa') {
+            return typeof appState !== 'undefined' && appState.siswaSubView === 'home';
+        }
+        if (homeSnap.view === 'view-admin') {
+            return typeof appState !== 'undefined' && appState.adminActiveMenu === (homeSnap.menu || 'overview');
+        }
+        return false;
+    }
+
+    function isModalVisibleById(modalId) {
+        let el = document.getElementById(modalId);
+        return !!(el && !el.classList.contains('hide'));
+    }
+
+    function tryCloseTopmostVisibleModal() {
+        if (isModalVisibleById('modalAlert')) {
+            if (typeof isViolationAlarmLockedActive !== 'undefined' && isViolationAlarmLockedActive) {
+                return true;
+            }
+            if (typeof closeModal === 'function') closeModal();
+            return true;
+        }
+        let modalClosers = [
+            ['modalConfirmAdmin', 'tutupConfirmAdmin'],
+            ['modalCetakPdfAdmin', 'tutupModalCetakPdfAdmin'],
+            ['modalEditNilaiHasil', 'tutupModalEditNilaiHasil'],
+            ['modalImportSoalGuru', 'tutupModalImportSoalGuru'],
+            ['modalFormSoal', 'tutupFormSoal'],
+            ['modalFormUjian', 'tutupFormUjian'],
+            ['modalFormUserAdmin', 'tutupFormUserAdmin'],
+            ['modalGuruProfile', 'closeGuruProfileModal'],
+            ['modalSiswaInfo', 'closeSiswaInfoModal'],
+            ['modalTokenGuruMapel', 'closeModalTokenGuruMapel'],
+            ['modalTokenSiswa', 'closeModalTokenSiswa'],
+            ['modalConfirmSelesai', 'tutupConfirmSelesai'],
+            ['modalDaftarSoalUjian', 'tutupModalDaftarSoal']
+        ];
+        for (let i = 0; i < modalClosers.length; i++) {
+            let mId = modalClosers[i][0];
+            let fnName = modalClosers[i][1];
+            if (isModalVisibleById(mId)) {
+                if (typeof window[fnName] === 'function') {
+                    window[fnName]();
+                } else {
+                    let el = document.getElementById(mId);
+                    if (el) el.classList.add('hide');
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+
+    function getLoggedInPortalHomeSnapshot() {
+        if (typeof appState === 'undefined' || !appState.currentUser) return null;
+        let role = String(appState.currentUser.role || '').toLowerCase();
+        if (role === 'admin') {
+            return { view: 'view-admin', menu: 'overview', examSubTab: '' };
+        }
+        if (role === 'guru') {
+            return { view: 'view-guru', step: 'kelas' };
+        }
+        if (role === 'siswa') {
+            return { view: 'view-siswa', subView: 'home', subject: '' };
+        }
+        return null;
+    }
+
+    function applyAppNavSnapshot(snap) {
+        if (!snap || !snap.view) return;
+        isRestoringNavHistory = true;
+        try {
+            if (snap.view === 'view-role') {
+                showViewContainerOnly('view-role');
+                return;
+            }
+            if (snap.view === 'view-auth') {
+                appState.selectedRole = snap.role || 'siswa';
+                appState.authMode = snap.authMode || 'login';
+                if (typeof updateAuthFormUI === 'function') updateAuthFormUI();
+                showViewContainerOnly('view-auth');
+                return;
+            }
+            if (snap.view === 'view-admin') {
+                showViewContainerOnly('view-admin');
+                let targetMenu = snap.menu || 'overview';
+                if (typeof switchAdminMenu === 'function') switchAdminMenu(targetMenu);
+                if (targetMenu === 'exams' && snap.examSubTab && typeof setAdminExamSubTab === 'function') {
+                    setAdminExamSubTab(snap.examSubTab, true);
+                }
+                return;
+            }
+            if (snap.view === 'view-guru') {
+                showViewContainerOnly('view-guru');
+                let step = snap.step || 'kelas';
+                if (step === 'paket-kelas' && typeof openGuruPaket === 'function') {
+                    openGuruPaket(snap.paketId || appState.guruSelectedPaketId || 'paket-c');
+                } else if (step === 'quick' && typeof showGuruQuickSection === 'function') {
+                    showGuruQuickSection(snap.quickType || 'ujian');
+                } else if (step === 'mapel' && typeof openGuruKelas === 'function') {
+                    if (snap.paketId) appState.guruSelectedPaketId = snap.paketId;
+                    openGuruKelas(snap.kelas || appState.guruSelectedKelas || 'Kelas 12');
+                    if (snap.subTab && appState.guruKelasSubTab !== snap.subTab && typeof switchGuruKelasSubTab === 'function') {
+                        switchGuruKelasSubTab(snap.subTab, true);
+                    }
+                } else if (step === 'workspace' && typeof openGuruMapelWorkspace === 'function') {
+                    let mList = Array.isArray(appState.guruSemuaMapel) ? appState.guruSemuaMapel : [];
+                    let targetMapel = mList.find(function (m) { return m.ID_Mapel === snap.mapelId; }) || appState.guruSelectedMapelObj;
+                    if (targetMapel) {
+                        openGuruMapelWorkspace(targetMapel);
+                        if (snap.wsTab && appState.guruWorkspaceTab !== snap.wsTab && typeof switchGuruWorkspaceTab === 'function') {
+                            switchGuruWorkspaceTab(snap.wsTab, true);
+                        }
+                    } else if (typeof renderGuruPaketGrid === 'function') {
+                        renderGuruPaketGrid();
+                    }
+                } else if (typeof renderGuruPaketGrid === 'function') {
+                    renderGuruPaketGrid();
+                }
+                return;
+            }
+            if (snap.view === 'view-siswa') {
+                showViewContainerOnly('view-siswa');
+                appState.siswaSelectedSubject = snap.subject || '';
+                if (typeof openSiswaSubView === 'function') {
+                    openSiswaSubView(snap.subView || 'home');
+                }
+                return;
+            }
+            if (snap.view === 'view-ujian-selesai') {
+                showViewContainerOnly('view-ujian-selesai');
+            }
+        } finally {
+            isRestoringNavHistory = false;
+        }
+    }
+
+    function syncStackToHistoryState(snap, seq) {
+        let idx = -1;
+        if (typeof seq === 'number') {
+            idx = appNavStack.findIndex(function (item) { return item && item.seq === seq; });
+        }
+        if (idx >= 0) {
+            appNavStack = appNavStack.slice(0, idx + 1);
+        } else if (snap) {
+            let entry = Object.assign({}, snap);
+            if (typeof seq === 'number') entry.seq = seq;
+            appNavStack = [entry];
+        }
+    }
+
+    function stayOnHomeAndWarnExit(homeSnap, seq) {
+        if (!homeSnap) homeSnap = { view: 'view-role' };
+        if (!isCurrentlyAtPortalHome(homeSnap)) {
+            applyAppNavSnapshot(homeSnap);
+        }
+        syncStackToHistoryState(homeSnap, typeof seq === 'number' ? seq : 1);
+        isAtExitGuardEntry = true;
+        if (!isPoppingViaInAppBackButton) {
+            showMobileBackExitHint();
+        }
+    }
+
+    function markClosingPreviewTarget(viewId) {
+        closingPreviewTargetView = String(viewId || '');
+        closingPreviewExpireAtMs = Date.now() + 900;
+    }
+
+    function handleHistoryNavigationEvent(rawState, rawHash) {
+        clearPendingGasHistoryQueue();
+
+        if (typeof appState !== 'undefined' && appState.isExamActive) {
+            if (hasGasHistoryApi()) {
+                try {
+                    window.google.script.history.push({ examLockGuard: true }, null, 'ujian-aktif');
+                } catch (err) { }
+            }
+            if (typeof catatPelanggaran === 'function') {
+                catatPelanggaran('Menekan Tombol Kembali (Back)');
+            }
+            return;
+        }
+
+        while (tryCloseTopmostVisibleModal()) { }
+
+        let selesaiEl = document.getElementById('view-ujian-selesai');
+        if (selesaiEl && !selesaiEl.classList.contains('hide') && typeof kembaliKePortalSetelahUjian === 'function') {
+            kembaliKePortalSetelahUjian();
+            return;
+        }
+
+        let effectiveState = rawState;
+        let cleanHash = String(rawHash || '').replace(/^#/, '');
+        if ((!effectiveState || !effectiveState.appNavSnap) && cleanHash && appNavHistoryByHash[cleanHash]) {
+            effectiveState = appNavHistoryByHash[cleanHash];
+        }
+
+        let snap = (effectiveState && effectiveState.appNavSnap) ? effectiveState.appNavSnap : null;
+        let seq = (effectiveState && typeof effectiveState.seq === 'number') ? effectiveState.seq : null;
+
+        if (!snap || (effectiveState && effectiveState.appExitGuard)) {
+            let portalHome = getLoggedInPortalHomeSnapshot();
+            stayOnHomeAndWarnExit(portalHome || { view: 'view-role' }, 1);
+            return;
+        }
+
+        // Pengamanan: Jika sudah login, tombol Back di Beranda tidak melempar ke form login / pilih peran,
+        // melainkan menampilkan konfirmasi "Tekan sekali lagi untuk keluar".
+        if (appState.currentUser && (snap.view === 'view-role' || snap.view === 'view-auth')) {
+            let homeSnap = getLoggedInPortalHomeSnapshot();
+            if (homeSnap) {
+                stayOnHomeAndWarnExit(homeSnap, seq);
+                return;
+            }
+        }
+
+        // Pengamanan: Jika sudah logout, tombol Back tidak membuka kembali portal yang butuh login
+        if (!appState.currentUser && (snap.view === 'view-guru' || snap.view === 'view-siswa' || snap.view === 'view-admin' || snap.view === 'view-ujian' || snap.view === 'view-ujian-selesai')) {
+            stayOnHomeAndWarnExit({ view: 'view-role' }, seq);
+            return;
+        }
+
+        // Pengamanan: Jangan masuk kembali ke layar ujian / selesai ujian setelah kembali ke portal
+        if (snap.view === 'view-ujian' || snap.view === 'view-ujian-preview' || snap.view === 'view-ujian-selesai' || (effectiveState && effectiveState.examLockGuard)) {
+            if (typeof appState !== 'undefined' && appState.isExamPreviewMode && typeof cleanupExamPreviewStateAndUI === 'function') {
+                cleanupExamPreviewStateAndUI();
+            }
+            let siswaHome = getLoggedInPortalHomeSnapshot() || { view: 'view-role' };
+            stayOnHomeAndWarnExit(siswaHome, seq);
+            return;
+        }
+
+        let wasInPreview = (typeof appState !== 'undefined' && appState.isExamPreviewMode);
+        if (wasInPreview && typeof cleanupExamPreviewStateAndUI === 'function') {
+            let retPortal = cleanupExamPreviewStateAndUI();
+            if (snap.view === 'view-' + retPortal) {
+                isAtExitGuardEntry = false;
+                hideMobileBackExitHint();
+                syncStackToHistoryState(snap, seq);
+                showViewContainerOnly(snap.view);
+                resetViewportScrollTop();
+                return;
+            }
+        }
+        if (closingPreviewTargetView && Date.now() <= closingPreviewExpireAtMs && snap.view === closingPreviewTargetView) {
+            closingPreviewTargetView = '';
+            isAtExitGuardEntry = false;
+            hideMobileBackExitHint();
+            syncStackToHistoryState(snap, seq);
+            showViewContainerOnly(snap.view);
+            return;
+        }
+        closingPreviewTargetView = '';
+
+        isAtExitGuardEntry = false;
+        hideMobileBackExitHint();
+
+        let topCur = appNavStack.length > 0 ? appNavStack[appNavStack.length - 1] : null;
+        if (topCur && typeof seq === 'number' && topCur.seq === seq && makeNavSnapshotKey(topCur) === makeNavSnapshotKey(snap)) {
+            return;
+        }
+
+        syncStackToHistoryState(snap, seq);
+        applyAppNavSnapshot(snap);
+    }
+
+    function initAppNavigationHistory() {
+        if (hasGasHistoryApi()) {
+            if (!gasChangeHandlerRegistered) {
+                gasChangeHandlerRegistered = true;
+                try {
+                    window.google.script.history.setChangeHandler(function (e) {
+                        let st = e ? e.state : null;
+                        let h = (e && e.location && e.location.hash) ? e.location.hash : '';
+                        handleHistoryNavigationEvent(st, h);
+                    });
+                } catch (err) { }
+            }
+        }
+    }
+
+    function popAppNavigationStep() {
+        if (typeof appState !== 'undefined' && appState.isExamActive) return false;
+        if (tryCloseTopmostVisibleModal()) return true;
+
+        let selesaiEl = document.getElementById('view-ujian-selesai');
+        if (selesaiEl && !selesaiEl.classList.contains('hide') && typeof kembaliKePortalSetelahUjian === 'function') {
+            kembaliKePortalSetelahUjian();
+            return true;
+        }
+
+        if (appNavStack.length <= 1) return false;
+
+        let topBefore = appNavStack[appNavStack.length - 1];
+        let beforeSeq = topBefore ? topBefore.seq : null;
+
+        if (inAppBackTimer) clearTimeout(inAppBackTimer);
+        isPoppingViaInAppBackButton = true;
+        inAppBackTimer = setTimeout(function () {
+            isPoppingViaInAppBackButton = false;
+        }, 420);
+
+        if (gasHistoryPendingQueue.length > 0) {
+            clearPendingGasHistoryQueue();
+            appNavStack.pop();
+            let prevQueued = appNavStack[appNavStack.length - 1];
+            applyAppNavSnapshot(prevQueued);
+            return true;
+        }
+
+        try {
+            if (window.history && typeof window.history.back === 'function') {
+                window.history.back();
+                setTimeout(function () {
+                    if (isRestoringNavHistory || (typeof appState !== 'undefined' && appState.isExamActive)) return;
+                    let topNow = appNavStack.length > 0 ? appNavStack[appNavStack.length - 1] : null;
+                    if (topNow && beforeSeq !== null && topNow.seq === beforeSeq && appNavStack.length > 1) {
+                        appNavStack.pop();
+                        applyAppNavSnapshot(appNavStack[appNavStack.length - 1]);
+                    }
+                }, 350);
+                return true;
+            }
+        } catch (err) { }
+
+        appNavStack.pop();
+        let prevSnap = appNavStack[appNavStack.length - 1];
+        applyAppNavSnapshot(prevSnap);
+        return true;
+    }
+
+    // Fallback popstate hanya aktif bila aplikasi dibuka di luar iframe Google Apps Script (mis. Preview Canvas)
+    window.addEventListener('popstate', function (event) {
+        if (hasGasHistoryApi()) return;
+        if (typeof appState !== 'undefined' && appState.isExamActive) return;
+        let locHash = (typeof window !== 'undefined' && window.location) ? window.location.hash : '';
+        handleHistoryNavigationEvent(event ? event.state : null, locHash);
+    });
+
+    // Pastikan lapisan pengaman Beranda tercatat begitu user menyentuh/mengklik portal pertama kali (atau setelah batal keluar)
+    document.addEventListener('click', function () {
+        ensurePortalHomeGuardOnGesture();
+    }, false);
+    document.addEventListener('keydown', function () {
+        ensurePortalHomeGuardOnGesture();
+    }, false);
+
+    function switchView(viewId) {
+        showViewContainerOnly(viewId);
+
+        if (viewId === 'view-role') {
+            recordAppNavSnapshot({ view: 'view-role' }, true);
+            return;
+        }
+
+        if (viewId === 'view-auth') {
+            recordAppNavSnapshot({
+                view: 'view-auth',
+                role: appState.selectedRole || 'siswa',
+                authMode: appState.authMode || 'login'
+            }, false);
+            return;
+        }
+
+        if (viewId === 'view-ujian-selesai') {
+            recordAppNavSnapshot({ view: 'view-ujian-selesai' }, false);
+            return;
+        }
+
+        if (viewId === 'view-admin' && typeof switchAdminMenu === 'function') {
+            isSwitchingRootView = true;
+            try {
+                switchAdminMenu(appState.adminActiveMenu || 'overview');
+            } finally {
+                isSwitchingRootView = false;
+            }
+            recordAppNavSnapshot({
+                view: 'view-admin',
+                menu: appState.adminActiveMenu || 'overview',
+                examSubTab: (appState.adminActiveMenu === 'exams') ? (appState.adminExamSubTab || 'ujian') : ''
+            }, true);
+        } else if (viewId === 'view-guru' && typeof initGuruPortal === 'function') {
+            isSwitchingRootView = true;
+            try {
+                initGuruPortal();
+            } finally {
+                isSwitchingRootView = false;
+            }
+            recordAppNavSnapshot({ view: 'view-guru', step: 'kelas' }, true);
+        } else if (viewId === 'view-siswa' && typeof initSiswaPortal === 'function') {
+            isSwitchingRootView = true;
+            try {
+                initSiswaPortal();
+            } finally {
+                isSwitchingRootView = false;
+            }
+            recordAppNavSnapshot({ view: 'view-siswa', subView: 'home', subject: '' }, true);
+        }
+    }
+
+    function selectRoleAndOpenAuth(role) {
+        appState.selectedRole = role || 'siswa';
+        appState.authMode = 'login';
+
+        let inpUser = document.getElementById('inputAuthUsername');
+        let inpPass = document.getElementById('inputAuthPasscode');
+        let inpNama = document.getElementById('inputAuthNama');
+        let inpNisn = document.getElementById('inputAuthNisn');
+        let inpPin = document.getElementById('inputAuthPin');
+        if (inpUser) inpUser.value = '';
+        if (inpPass) inpPass.value = '';
+        if (inpNama) inpNama.value = '';
+        if (inpNisn) inpNisn.value = '';
+        if (inpPin) inpPin.value = '';
+
+        updateAuthFormUI();
+        switchView('view-auth');
+    }
+
+    function toggleAuthMode() {
+        if (appState.selectedRole === 'admin') {
+            appState.authMode = 'login';
+        } else {
+            appState.authMode = (appState.authMode === 'login') ? 'register' : 'login';
+        }
+        updateAuthFormUI();
+        resetViewportScrollTop();
+    }
+
+    function updateAuthFormUI() {
+        let role = appState.selectedRole || 'siswa';
+        let isRegister = (appState.authMode === 'register' && role !== 'admin');
+
+        let roleLabels = {
+            siswa: 'Portal Siswa',
+            guru: 'Portal Guru',
+            admin: 'Portal Admin'
+        };
+        let badgeEl = document.getElementById('authRoleBadge');
+        if (badgeEl) badgeEl.innerText = roleLabels[role] || 'Portal Pengguna';
+
+        let titleEl = document.getElementById('authFormTitle');
+        let subEl = document.getElementById('authFormSubtitle');
+        let btnSubmit = document.getElementById('btnAuthSubmit');
+        if (titleEl) titleEl.innerText = isRegister ? ('Daftar Akun ' + (role === 'guru' ? 'Guru' : 'Siswa')) : 'Masuk Akun';
+        if (subEl) {
+            if (isRegister) {
+                subEl.innerText = 'Lengkapi formulir pendaftaran di bawah untuk membuat akun baru.';
+            } else if (role === 'admin') {
+                subEl.innerText = 'Masukkan Email/Username Administrator dan kata sandi Anda.';
+            } else {
+                subEl.innerText = 'Masukkan username dan kata sandi Anda untuk melanjutkan.';
+            }
+        }
+        if (btnSubmit) btnSubmit.innerText = isRegister ? 'Daftar & Masuk' : 'Masuk';
+
+        let areaNama = document.getElementById('authAreaNama');
+        let areaNisn = document.getElementById('authAreaNisn');
+        let areaKelas = document.getElementById('authAreaKelas');
+        let areaPin = document.getElementById('authAreaPin');
+        let lblNisn = document.getElementById('labelAuthNisn');
+        let inpNisn = document.getElementById('inputAuthNisn');
+        let inpUser = document.getElementById('inputAuthUsername');
+
+        if (areaNama) areaNama.classList.toggle('hide', !isRegister);
+        if (areaNisn) areaNisn.classList.toggle('hide', !isRegister);
+        if (areaKelas) areaKelas.classList.toggle('hide', !(isRegister && role === 'siswa'));
+
+        let pinRequired = String(appState.systemSettings.PIN_Registrasi || '').trim() !== '';
+        if (areaPin) areaPin.classList.toggle('hide', !(isRegister && pinRequired));
+
+        if (lblNisn && inpNisn) {
+            if (role === 'guru') {
+                lblNisn.innerText = 'NIP (Opsional)';
+                inpNisn.placeholder = 'Kosongkan atau masukkan NIP jika ada';
+            } else {
+                lblNisn.innerText = 'NISN';
+                inpNisn.placeholder = 'Masukkan NISN Anda';
+            }
+        }
+
+        if (inpUser) {
+            if (role === 'admin') {
+                inpUser.classList.remove('lowercase');
+                inpUser.placeholder = 'Contoh: admin@assolahiyah.sch.id';
+            } else {
+                inpUser.classList.add('lowercase');
+                inpUser.placeholder = 'Masukkan Username tanpa spasi';
+            }
+        }
+
+        let switchCont = document.getElementById('authSwitchContainer');
+        let switchTxt = document.getElementById('authSwitchText');
+        let switchBtn = document.getElementById('btnAuthSwitchMode');
+        let regAllowed = (appState.systemSettings.Izinkan_Registrasi || 'Aktif').toLowerCase() !== 'nonaktif';
+
+        if (switchCont) {
+            if (role === 'admin' || (!isRegister && !regAllowed)) {
+                switchCont.classList.add('hide');
+            } else {
+                switchCont.classList.remove('hide');
+                if (switchTxt) switchTxt.innerText = isRegister ? 'Sudah memiliki akun?' : 'Belum memiliki akun?';
+                if (switchBtn) switchBtn.innerText = isRegister ? 'Masuk di Sini' : 'Daftar Sekarang';
+            }
+        }
+    }
+
+    function toggleAuthPassword() {
+        let inp = document.getElementById('inputAuthPasscode');
+        let btn = document.getElementById('btnTogglePass');
+        if (!inp || !btn) return;
+        if (inp.type === 'password') {
+            inp.type = 'text';
+            btn.innerText = 'Sembunyikan';
+        } else {
+            inp.type = 'password';
+            btn.innerText = 'Tampilkan';
+        }
+    }
+
+    function sanitizeUsernameInput(inp) {
+        if (!inp || appState.selectedRole === 'admin') return;
+        inp.value = String(inp.value || '').toLowerCase().replace(/\s+/g, '');
+    }
+
+    function handleAuthSubmit() {
+        let role = appState.selectedRole || 'siswa';
+        let isRegister = (appState.authMode === 'register' && role !== 'admin');
+
+        let usernameVal = (document.getElementById('inputAuthUsername') || {}).value || '';
+        usernameVal = usernameVal.trim();
+        let passcodeVal = (document.getElementById('inputAuthPasscode') || {}).value || '';
+        passcodeVal = passcodeVal.trim();
+
+        if (!usernameVal || !passcodeVal) {
+            return showAlert('Data Belum Lengkap', 'Username dan Kata Sandi wajib diisi!', true);
+        }
+
+        unlockViolationAudioEngine();
+
+        let btn = document.getElementById('btnAuthSubmit');
+        let origText = btn ? btn.innerText : 'Masuk';
+        if (btn) {
+            btn.innerHTML = '<i class="fas fa-spinner fa-spin mr-2"></i>Memproses...';
+            btn.disabled = true;
+        }
+
+        if (isRegister) {
+            let namaVal = ((document.getElementById('inputAuthNama') || {}).value || '').trim();
+            let nisnVal = ((document.getElementById('inputAuthNisn') || {}).value || '').trim();
+            let kelasVal = ((document.getElementById('inputAuthKelas') || {}).value || '').trim();
+            let pinVal = ((document.getElementById('inputAuthPin') || {}).value || '').trim().toUpperCase();
+
+            if (!namaVal) {
+                if (btn) { btn.innerText = origText; btn.disabled = false; }
+                return showAlert('Data Belum Lengkap', 'Nama Lengkap wajib diisi!', true);
+            }
+            if (role === 'siswa' && (!nisnVal || !kelasVal)) {
+                if (btn) { btn.innerText = origText; btn.disabled = false; }
+                return showAlert('Data Belum Lengkap', 'NISN dan Kelompok Kelas wajib diisi!', true);
+            }
+
+            let regPayload = {
+                role: role,
+                namaLengkap: namaVal,
+                nisn: role === 'siswa' ? nisnVal : '',
+                nip: role === 'guru' ? nisnVal : '',
+                identifier: nisnVal,
+                username: usernameVal.toLowerCase(),
+                passcode: passcodeVal,
+                kelas: kelasVal,
+                pinRegistrasi: pinVal
+            };
+
+            api.withSuccessHandler(function (response) {
+                if (btn) { btn.innerText = origText; btn.disabled = false; }
+                let res = JSON.parse(response);
+                if (res.status === 'success') {
+                    onAuthSuccess(res);
+                } else {
+                    showAlert('Pendaftaran Gagal', res.message || 'Gagal mendaftarkan akun.', true);
+                }
+            }).withFailureHandler(function (err) {
+                if (btn) { btn.innerText = origText; btn.disabled = false; }
+                showAlert('Error Koneksi', (err && err.message) ? err.message : String(err), true);
+            }).registerUser(JSON.stringify(regPayload));
+            return;
+        }
+
+        let loginPayload = {
+            role: role,
+            username: role === 'admin' ? usernameVal : usernameVal.toLowerCase(),
+            identifier: usernameVal,
+            passcode: passcodeVal
+        };
+
+        api.withSuccessHandler(function (response) {
+            if (btn) { btn.innerText = origText; btn.disabled = false; }
+            let res = JSON.parse(response);
+            if (res.status === 'success') {
+                onAuthSuccess(res);
+            } else {
+                showAlert('Login Gagal', res.message || 'Username atau kata sandi salah.', true);
+            }
+        }).withFailureHandler(function (err) {
+            if (btn) { btn.innerText = origText; btn.disabled = false; }
+            showAlert('Error Koneksi', (err && err.message) ? err.message : String(err), true);
+        }).loginUser(JSON.stringify(loginPayload));
+    }
+
+    function onAuthSuccess(res) {
+        if (!res || !res.data) return;
+        if (res.serverTimeWib) syncServerTimeWib(res.serverTimeWib);
+
+        let d = res.data;
+        let role = (d.Peran || appState.selectedRole || 'siswa').toLowerCase();
+        let userObj = {
+            idAkun: d.ID_Akun || d.ID_Siswa || d.ID_Guru || d.ID_Admin || '',
+            nama: d.Nama_Lengkap || '',
+            username: d.Username || d.Identitas_Login || '',
+            nisn: d.NISN || '',
+            nip: d.NIP || '',
+            role: role,
+            kelas: d.Kelas || 'Kelas 12',
+            jabatan: d.Jabatan || ''
+        };
+
+        appState.currentUser = userObj;
+        saveActiveUserSession(userObj);
+
+        if (res.initialAdminSummary) appState.initialAdminSummary = res.initialAdminSummary;
+        if (res.initialMasterMapel) appState.initialMasterMapel = res.initialMasterMapel;
+        if (res.initialGuruData) appState.initialGuruData = res.initialGuruData;
+        if (res.initialUjianAktif) appState.initialUjianAktif = res.initialUjianAktif;
+        if (res.initialMapelKelas) appState.initialMapelKelas = res.initialMapelKelas;
+
+        if (role === 'admin') {
+            appState.adminActiveMenu = 'overview';
+            switchView('view-admin');
+        } else if (role === 'guru') {
+            switchView('view-guru');
+        } else {
+            switchView('view-siswa');
+        }
+
+        startRealtimeSyncEngine();
+        runRealtimeSyncTick(true);
+    }
+
+    function logoutUser() {
+        stopRealtimeSyncEngine();
+        stopSiswaScheduleTicker();
+        if (typeof stopAdminScheduleTicker === 'function') stopAdminScheduleTicker();
+        stopViolationAlertAudio();
+        clearActiveUserSession();
+
+        appState.currentUser = null;
+        appState.activeExamData = null;
+        appState.isExamActive = false;
+        notifyAndroidBridgeExamLock(false);
+        if (typeof cleanupExamPreviewStateAndUI === 'function') cleanupExamPreviewStateAndUI();
+        appState.lastRealtimeVersions = null;
+        appState.adminQuickEditExamId = '';
+        appState.allExistingUjianForCheck = [];
+        appState.formUjianHasSingleConflict = false;
+        clearInterval(appState.timerInterval);
+        if (typeof clearAdminToasts === 'function') clearAdminToasts();
+
+        switchView('view-role');
+    }
+
+    function clearAdminToasts() {
+        let container = document.getElementById('adminToastContainer');
+        if (container) container.innerHTML = '';
+    }
+
+    function showAdminToast(title, message, isError = false) {
+        let container = document.getElementById('adminToastContainer');
+        if (!container) return false;
+
+        while (container.children.length >= 4) {
+            container.removeChild(container.firstElementChild);
+        }
+
+        let toastEl = document.createElement('div');
+        toastEl.className = 'w-full bg-white rounded-2xl shadow-2xl border p-3.5 flex items-start gap-3 pointer-events-auto transition-all duration-300 transform translate-y-3 opacity-0 ' +
+            (isError ? 'border-rose-200' : 'border-[#3B9A9C]/35');
+
+        let iconWrapCls = isError
+            ? 'w-9 h-9 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center shrink-0'
+            : 'w-9 h-9 rounded-xl bg-[#EBF6F6] text-[#3B9A9C] flex items-center justify-center shrink-0';
+        let iconHtml = isError
+            ? '<i class="fas fa-exclamation-triangle text-base"></i>'
+            : '<i class="fas fa-check-circle text-base"></i>';
+        let titleCls = isError ? 'text-xs font-extrabold text-rose-700 leading-snug' : 'text-xs font-extrabold text-slate-800 leading-snug';
+
+        toastEl.innerHTML =
+            '<div class="' + iconWrapCls + '">' + iconHtml + '</div>' +
+            '<div class="flex-1 min-w-0">' +
+            '<div class="' + titleCls + '">' + escapeHtml(title || (isError ? 'Gagal' : 'Berhasil')) + '</div>' +
+            (message ? '<div class="text-[11px] text-slate-600 leading-relaxed mt-0.5 break-words whitespace-pre-line">' + escapeHtml(message) + '</div>' : '') +
+            '</div>';
+
+        let closeBtn = document.createElement('button');
+        closeBtn.type = 'button';
+        closeBtn.setAttribute('aria-label', 'Tutup notifikasi');
+        closeBtn.className = 'text-slate-400 hover:text-slate-600 text-xs p-1 -mt-0.5 -mr-0.5 transition-colors shrink-0';
+        closeBtn.innerHTML = '<i class="fas fa-times"></i>';
+
+        let dismissed = false;
+        let autoTimer = null;
+
+        function dismissToast() {
+            if (dismissed) return;
+            dismissed = true;
+            if (autoTimer) {
+                clearTimeout(autoTimer);
+                autoTimer = null;
+            }
+            toastEl.classList.remove('translate-y-0', 'opacity-100');
+            toastEl.classList.add('translate-y-2', 'opacity-0');
+            setTimeout(function () {
+                if (toastEl.parentNode) toastEl.parentNode.removeChild(toastEl);
+            }, 250);
+        }
+
+        closeBtn.onclick = dismissToast;
+        toastEl.appendChild(closeBtn);
+        container.appendChild(toastEl);
+
+        let durationMs = isError ? 5500 : 4000;
+        autoTimer = setTimeout(dismissToast, durationMs);
+
+        toastEl.addEventListener('mouseenter', function () {
+            if (autoTimer) {
+                clearTimeout(autoTimer);
+                autoTimer = null;
+            }
+        });
+        toastEl.addEventListener('mouseleave', function () {
+            if (!dismissed && !autoTimer) {
+                autoTimer = setTimeout(dismissToast, 2000);
+            }
+        });
+
+        requestAnimationFrame(function () {
+            toastEl.classList.remove('translate-y-3', 'opacity-0');
+            toastEl.classList.add('translate-y-0', 'opacity-100');
+        });
+        return true;
+    }
+
+    function showAlert(title, message, isError = false) {
+        let viewAdminEl = document.getElementById('view-admin');
+        let isAdminPortalActive = (
+            typeof appState !== 'undefined' &&
+            appState.currentUser &&
+            String(appState.currentUser.role || '').toLowerCase() === 'admin' &&
+            !isViolationAlarmLockedActive &&
+            viewAdminEl &&
+            !viewAdminEl.classList.contains('hide')
+        );
+        if (isAdminPortalActive && showAdminToast(title, message, isError)) {
+            return;
+        }
+
+        let modalEl = document.getElementById('modalAlert');
+        let iconEl = document.getElementById('modalIcon');
+        let titleEl = document.getElementById('modalTitle');
+        let msgEl = document.getElementById('modalMessage');
+
+        if (!modalEl) return;
+        if (titleEl) titleEl.innerText = title || 'Informasi';
+        if (msgEl) msgEl.innerText = message || '';
+        if (iconEl) {
+            if (isError) {
+                iconEl.className = 'mx-auto flex items-center justify-center h-12 w-12 rounded-full bg-rose-100 text-rose-600 mb-4';
+                iconEl.innerHTML = '<i class="fas fa-exclamation-triangle text-xl"></i>';
+            } else {
+                iconEl.className = 'mx-auto flex items-center justify-center h-12 w-12 rounded-full bg-[#EBF6F6] text-[#3B9A9C] mb-4';
+                iconEl.innerHTML = '<i class="fas fa-check-circle text-xl"></i>';
+            }
+        }
+        modalEl.classList.remove('hide');
+    }
+
+    function closeModal() {
+        if (typeof stopViolationAlertAudio === 'function' && isViolationAlarmLockedActive) {
+            stopViolationAlertAudio();
+        }
+        let modalEl = document.getElementById('modalAlert');
+        if (modalEl) modalEl.classList.add('hide');
+    }
+
+    // ==========================================
+    // 6. INISIALISASI GLOBAL & SERVER-SIDE HYDRATION
+    // ==========================================
+    function applySystemSettingsToUI() {
+        let s = appState.systemSettings;
+        let schoolName = s.Nama_Sekolah || 'PKBM Assolahiyah';
+        let tahunAjaran = s.Tahun_Ajaran || '2026/2027 - Semester Ganjil';
+        let batasPel = parseInt(s.Batas_Pelanggaran || '3', 10);
+
+        document.title = 'Asesmen Sumatif ' + schoolName;
+
+        let roleTitleEl = document.getElementById('roleHeaderTitle');
+        if (roleTitleEl) roleTitleEl.innerText = 'Asesmen Sumatif ' + schoolName;
+
+        let roleSubEl = document.getElementById('roleHeaderSubtitle');
+        if (roleSubEl) roleSubEl.innerText = tahunAjaran + ' • Sistem Evaluasi Digital';
+
+        let authTitleEl = document.getElementById('authHeaderTitle');
+        if (authTitleEl) authTitleEl.innerText = 'Asesmen Sumatif ' + schoolName;
+
+        let overviewTahunEl = document.getElementById('overviewTahunAjaran');
+        if (overviewTahunEl) overviewTahunEl.innerText = tahunAjaran;
+
+        let overviewBatasEl = document.getElementById('overviewBatasPelanggaran');
+        if (overviewBatasEl) {
+            overviewBatasEl.innerText = batasPel > 0 ? (batasPel + ' Kali (Auto-Submit)') : 'Peringatan Saja (Tanpa Auto-Submit)';
+        }
+
+        let regBadge = document.getElementById('overviewRegistrasiBadge');
+        if (regBadge) {
+            if ((s.Izinkan_Registrasi || 'Aktif').toLowerCase() === 'aktif') {
+                regBadge.className = 'bg-emerald-100 text-emerald-700 px-3 py-0.5 rounded-full text-xs font-bold';
+                regBadge.innerText = 'Aktif';
+            } else {
+                regBadge.className = 'bg-rose-100 text-rose-700 px-3 py-0.5 rounded-full text-xs font-bold';
+                regBadge.innerText = 'Nonaktif';
+            }
+        }
+
+        let maintBadge = document.getElementById('overviewMaintenanceBadge');
+        if (maintBadge) {
+            if ((s.Status_Maintenance || 'Nonaktif').toLowerCase() === 'aktif') {
+                maintBadge.className = 'bg-rose-100 text-rose-700 px-3 py-0.5 rounded-full text-xs font-bold';
+                maintBadge.innerText = 'Aktif (Terkunci)';
+            } else {
+                maintBadge.className = 'bg-slate-100 text-slate-600 px-3 py-0.5 rounded-full text-xs font-bold';
+                maintBadge.innerText = 'Nonaktif';
+            }
+        }
+    }
+
+    function findSoalDetailLocallyForEditNilai(idSoal) {
+        let normId = String(idSoal || '').trim().toUpperCase();
+        if (!normId) return null;
+
+        let mediaUrl = (appState.essayMediaMap && appState.essayMediaMap[normId]) ? appState.essayMediaMap[normId] : '';
+        let fallbackObj = (appState.editNilaiFallbackSoalMap && appState.editNilaiFallbackSoalMap[normId]) ? appState.editNilaiFallbackSoalMap[normId] : null;
+        let localMatch = Array.isArray(appState.guruRawSoal)
+            ? appState.guruRawSoal.find(function (s) { return String((s && s.ID_Soal) || '').trim().toUpperCase() === normId; })
+            : null;
+
+        let pertanyaan = '';
+        if (localMatch && localMatch.Pertanyaan) pertanyaan = String(localMatch.Pertanyaan).trim();
+        else if (fallbackObj && fallbackObj.pertanyaan) pertanyaan = fallbackObj.pertanyaan;
+
+        let gambarUrl = mediaUrl || '';
+        if (!gambarUrl && localMatch && localMatch.Gambar_URL) gambarUrl = String(localMatch.Gambar_URL).trim();
+        if (!gambarUrl && fallbackObj && fallbackObj.gambarUrl) gambarUrl = fallbackObj.gambarUrl;
+
+        return { pertanyaan: pertanyaan, gambarUrl: gambarUrl };
+    }
+
+    function buildEsaiDisplayEntriesForModal(hasilObj) {
+        let entries = [];
+        if (!hasilObj) return entries;
+
+        if (Array.isArray(hasilObj.Detail_Esai) && hasilObj.Detail_Esai.length > 0) {
+            hasilObj.Detail_Esai.forEach(function (d) {
+                if (!d) return;
+                let idS = String(d.idSoal || '').trim();
+                let local = findSoalDetailLocallyForEditNilai(idS);
+                let tanya = String(d.pertanyaan || '').trim() || (local ? local.pertanyaan : '');
+                let gambar = String(d.gambarUrl || '').trim() || (local ? local.gambarUrl : '');
+                let jawab = (d.jawaban !== undefined && d.jawaban !== null) ? String(d.jawaban).trim() : '';
+                entries.push({
+                    idSoal: idS,
+                    pertanyaan: tanya,
+                    jawaban: jawab,
+                    gambarUrl: gambar
+                });
+            });
+            return entries;
+        }
+
+        try {
+            let rawEsai = String(hasilObj.Jawaban_Esai || '').trim();
+            if (rawEsai && rawEsai.charAt(0) === '{') {
+                let parsedEsai = JSON.parse(rawEsai);
+                let keys = Object.keys(parsedEsai || {});
+                keys.forEach(function (k) {
+                    let idS = String(k || '').trim();
+                    let local = findSoalDetailLocallyForEditNilai(idS);
+                    let ansRaw = parsedEsai[k];
+                    let jawab = (ansRaw !== undefined && ansRaw !== null) ? String(ansRaw).trim() : '';
+                    entries.push({
+                        idSoal: idS,
+                        pertanyaan: local ? local.pertanyaan : '',
+                        jawaban: jawab,
+                        gambarUrl: local ? local.gambarUrl : ''
+                    });
+                });
+            }
+        } catch (e) { }
+        return entries;
+    }
+
+    function renderEditNilaiEsaiEntriesHtml(entries, isLoadingFallback) {
+        let eHtml = '';
+        entries.forEach(function (entry, idx) {
+            let tanyaText = String(entry.pertanyaan || '').trim();
+            let cleanImgUrl = entry.gambarUrl
+                ? ((typeof normalizeDriveImageDisplayUrl === 'function') ? normalizeDriveImageDisplayUrl(entry.gambarUrl) : String(entry.gambarUrl))
+                : '';
+            let jawabText = String(entry.jawaban || '').trim();
+
+            eHtml += '<div class="bg-white border border-slate-200 rounded-2xl p-3 space-y-2.5">';
+            eHtml += '<div class="space-y-1.5">';
+            eHtml += '<span class="inline-block text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full bg-[#EBF6F6] text-[#3B9A9C]">Soal Esai ' + (idx + 1) + '</span>';
+            if (tanyaText) {
+                eHtml += '<p class="text-xs font-bold text-slate-800 whitespace-pre-line leading-relaxed break-words">' + escapeHtml(tanyaText) + '</p>';
+            } else if (isLoadingFallback) {
+                eHtml += '<p class="text-xs italic text-slate-400">Memuat teks soal esai...</p>';
+            } else {
+                eHtml += '<p class="text-xs italic text-slate-400">Teks soal tidak ditemukan di Bank Soal.</p>';
+            }
+            if (cleanImgUrl) {
+                eHtml += '<img src="' + escapeHtml(cleanImgUrl) + '" alt="Gambar Soal Esai ' + (idx + 1) + '" class="max-h-40 w-auto rounded-xl border border-slate-200 bg-slate-50 object-contain mt-1">';
+            }
+            eHtml += '</div>';
+
+            eHtml += '<div class="bg-slate-50 border border-slate-200/80 rounded-xl p-2.5 space-y-1">';
+            eHtml += '<p class="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">Jawaban Siswa</p>';
+            if (jawabText) {
+                eHtml += '<p class="text-xs text-slate-800 whitespace-pre-line leading-relaxed break-words">' + escapeHtml(jawabText) + '</p>';
+            } else {
+                eHtml += '<p class="text-xs italic text-slate-400">(Tidak dijawab / kosong)</p>';
+            }
+            eHtml += '</div>';
+            eHtml += '</div>';
+        });
+        return eHtml;
+    }
+
+    function fetchMissingEsaiQuestionsForEditNilai(hasilObj) {
+        if (typeof appState === 'undefined' || typeof api === 'undefined' || !hasilObj) return;
+        let mapelName = String(hasilObj.Mata_Pelajaran || '').trim();
+        let kelasName = String(hasilObj.Kelas || hasilObj.Tingkat_Kelas_Ujian || 'ALL').trim();
+        if (!mapelName) return;
+
+        let reqStr = JSON.stringify({
+            mapel: mapelName,
+            kelas: kelasName || 'ALL',
+            tipe: 'Esai',
+            page: 1,
+            limit: 100
+        });
+        let targetResultId = hasilObj.ID_Hasil;
+
+        api.withSuccessHandler(function (response) {
+            try {
+                let res = JSON.parse(response);
+                if (res && res.status === 'success' && Array.isArray(res.data)) {
+                    if (!appState.editNilaiFallbackSoalMap) appState.editNilaiFallbackSoalMap = {};
+                    res.data.forEach(function (s) {
+                        let sid = String((s && s.ID_Soal) || '').trim().toUpperCase();
+                        if (sid) {
+                            appState.editNilaiFallbackSoalMap[sid] = {
+                                pertanyaan: String(s.Pertanyaan || '').trim(),
+                                gambarUrl: String(s.Gambar_URL || '').trim()
+                            };
+                        }
+                    });
+                }
+            } catch (e) { }
+
+            let modalEl = document.getElementById('modalEditNilaiHasil');
+            let esaiListEl = document.getElementById('editNilaiEsaiList');
+            if (modalEl && !modalEl.classList.contains('hide') && esaiListEl && appState.activeEditNilaiObj && appState.activeEditNilaiObj.ID_Hasil === targetResultId) {
+                let refreshedEntries = buildEsaiDisplayEntriesForModal(appState.activeEditNilaiObj);
+                if (refreshedEntries.length > 0) {
+                    esaiListEl.innerHTML = renderEditNilaiEsaiEntriesHtml(refreshedEntries, false);
+                }
+            }
+        }).withFailureHandler(function () {
+            let modalEl = document.getElementById('modalEditNilaiHasil');
+            let esaiListEl = document.getElementById('editNilaiEsaiList');
+            if (modalEl && !modalEl.classList.contains('hide') && esaiListEl && appState.activeEditNilaiObj && appState.activeEditNilaiObj.ID_Hasil === targetResultId) {
+                let refreshedEntries = buildEsaiDisplayEntriesForModal(appState.activeEditNilaiObj);
+                if (refreshedEntries.length > 0) {
+                    esaiListEl.innerHTML = renderEditNilaiEsaiEntriesHtml(refreshedEntries, false);
+                }
+            }
+        }).getSemuaSoal(reqStr);
+    }
+
+    function bukaModalEditNilaiHasil(hasilObj, sourcePortal) {
+        if (typeof appState === 'undefined' || !hasilObj) return;
+        appState.activeEditNilaiObj = hasilObj;
+        appState.activeEditNilaiSource = sourcePortal || 'admin';
+
+        let nilaiSaatIni = hitungNilaiProporsionalFrontend(null, 0, hasilObj.Nilai_PG);
+        let kkmVal = parseInt(hasilObj.KKM || String(DEFAULT_KKM_STANDAR), 10) || DEFAULT_KKM_STANDAR;
+
+        document.getElementById('inputEditNilaiIdHasil').value = hasilObj.ID_Hasil || '';
+        document.getElementById('editNilaiIdDisplay').innerText = hasilObj.ID_Hasil || '-';
+        document.getElementById('editNilaiSiswaLabel').innerText = (hasilObj.Nama_Siswa || '-') + ' (' + (hasilObj.Kelas || '-') + ')';
+        let infoMapel = [hasilObj.Mata_Pelajaran, hasilObj.Nama_Ujian || hasilObj.ID_Ujian].filter(Boolean).join(' • ');
+        document.getElementById('editNilaiMapelUjianLabel').innerText = infoMapel || (hasilObj.ID_Ujian || '-');
+        document.getElementById('editNilaiKkmLabel').innerText = 'KKM Mapel: ' + kkmVal;
+        document.getElementById('inputEditNilaiAkhir').value = String(nilaiSaatIni);
+
+        let esaiContainer = document.getElementById('editNilaiEsaiContainer');
+        let esaiListEl = document.getElementById('editNilaiEsaiList');
+        let esaiEntries = buildEsaiDisplayEntriesForModal(hasilObj);
+        let hasEsaiEntries = esaiEntries.length > 0;
+
+        if (esaiContainer && esaiListEl) {
+            esaiListEl.innerHTML = '';
+            let missingPertanyaan = false;
+            if (hasEsaiEntries) {
+                missingPertanyaan = esaiEntries.some(function (entry) { return !entry.pertanyaan; });
+                let canFetchMissing = missingPertanyaan && !!String(hasilObj.Mata_Pelajaran || '').trim();
+                esaiListEl.innerHTML = renderEditNilaiEsaiEntriesHtml(esaiEntries, canFetchMissing);
+                if (canFetchMissing) {
+                    fetchMissingEsaiQuestionsForEditNilai(hasilObj);
+                }
+            }
+            esaiContainer.classList.toggle('hide', !hasEsaiEntries);
+        }
+
+        document.getElementById('modalEditNilaiHasil').classList.remove('hide');
+    }
+
+    function tutupModalEditNilaiHasil() {
+        let modalEl = document.getElementById('modalEditNilaiHasil');
+        if (modalEl) modalEl.classList.add('hide');
+    }
+
+    function submitFormEditNilaiHasil() {
+        if (typeof appState === 'undefined' || typeof api === 'undefined') return;
+        let idHasil = (document.getElementById('inputEditNilaiIdHasil').value || '').trim();
+        let rawVal = (document.getElementById('inputEditNilaiAkhir').value || '').trim();
+        let parsed = Number(rawVal);
+
+        if (!idHasil) return;
+        if (rawVal === '' || isNaN(parsed) || parsed < 0 || parsed > 100) {
+            return showAlert('Nilai Tidak Valid', 'Masukkan nilai akhir berupa angka antara 0 sampai 100.', true);
+        }
+
+        let nilaiFinal = Math.round(parsed);
+        let roleNow = appState.currentUser ? String(appState.currentUser.role || '').toLowerCase() : 'admin';
+        let payload = {
+            idHasil: idHasil,
+            nilaiBaru: nilaiFinal,
+            role: roleNow,
+            idGuru: appState.currentUser ? String(appState.currentUser.idAkun || '-') : '-',
+            namaGuru: appState.currentUser ? String(appState.currentUser.nama || '') : ''
+        };
+
+        let btn = document.getElementById('btnSimpanEditNilai');
+        let origText = btn ? btn.innerText : 'Simpan Nilai';
+        if (btn) {
+            btn.disabled = true;
+            btn.innerHTML = '<i class="fas fa-spinner fa-spin mr-1.5"></i>Menyimpan...';
+        }
+
+        api.withSuccessHandler(function (response) {
+            if (btn) {
+                btn.disabled = false;
+                btn.innerText = origText;
+            }
+            let res = JSON.parse(response);
+            if (res.status === 'success') {
+                tutupModalEditNilaiHasil();
+                let newScoreStr = (res.data && res.data.Nilai_PG !== undefined) ? String(res.data.Nilai_PG) : String(nilaiFinal);
+                let newStatus = (res.data && res.data.Status_Kelulusan) ? res.data.Status_Kelulusan : '';
+
+                [appState.adminHasilList || [], appState.guruWsNilaiList || []].forEach(function (arr) {
+                    let target = arr.find(function (item) { return item.ID_Hasil === idHasil; });
+                    if (target) {
+                        target.Nilai_PG = newScoreStr;
+                        if (res.data && res.data.KKM !== undefined) target.KKM = res.data.KKM;
+                        if (newStatus) target.Status_Kelulusan = newStatus;
+                    }
+                });
+
+                invalidateClientCache('adminHasil|');
+                invalidateClientCache('guruNilai|');
+                invalidateClientCache('adminSummary|');
+
+                if (typeof renderAdminHasilRows === 'function' && appState.adminActiveMenu === 'results') {
+                    renderAdminHasilRows();
+                }
+                if (typeof renderGuruWorkspaceNilaiRows === 'function' && appState.guruActiveStep === 'workspace' && appState.guruWorkspaceTab === 'nilai') {
+                    renderGuruWorkspaceNilaiRows();
+                }
+                showAlert('Nilai Diperbarui', res.message, false);
+            } else {
+                showAlert('Gagal Menyimpan Nilai', res.message || 'Terjadi kesalahan saat menyimpan nilai.', true);
+            }
+        }).withFailureHandler(function (err) {
+            if (btn) {
+                btn.disabled = false;
+                btn.innerText = origText;
+            }
+            showAlert('Error Sistem', (err && err.message) ? err.message : String(err), true);
+        }).updateNilaiHasilUjian(JSON.stringify(payload));
+    }
+
+    function resolvePdfSignatureSigners(rows, opts) {
+        let signerMap = {};
+        function addSigner(rawNama, rawNip, rawMapel) {
+            let cleanNama = String(rawNama || '').trim();
+            if (!cleanNama || cleanNama === '-' || cleanNama.toLowerCase() === 'belum diampu') return;
+            let key = cleanNama.toLowerCase();
+            let cleanNip = String(rawNip || '').trim();
+            let cleanMapel = String(rawMapel || '').trim();
+            if (!signerMap[key]) {
+                signerMap[key] = {
+                    nama: cleanNama,
+                    nip: (cleanNip && cleanNip !== '-') ? cleanNip : '',
+                    mapels: []
+                };
+            } else if (!signerMap[key].nip && cleanNip && cleanNip !== '-') {
+                signerMap[key].nip = cleanNip;
+            }
+            if (cleanMapel && signerMap[key].mapels.indexOf(cleanMapel) === -1) {
+                signerMap[key].mapels.push(cleanMapel);
+            }
+        }
+
+        (rows || []).forEach(function (h) {
+            addSigner(h.Guru_Pengampu, h.NIP_Guru, h.Mata_Pelajaran);
+        });
+
+        if (opts && Array.isArray(opts.signers)) {
+            opts.signers.forEach(function (s) {
+                if (s) addSigner(s.nama, s.nip, s.mapel);
+            });
+        }
+
+        let list = Object.keys(signerMap).map(function (k) {
+            let entry = signerMap[k];
+            return {
+                nama: entry.nama,
+                nip: entry.nip,
+                mapelLabel: entry.mapels.join(', ')
+            };
+        });
+
+        if (list.length === 0) {
+            list.push({
+                nama: '( ........................................ )',
+                nip: '',
+                mapelLabel: (opts && opts.fallbackMapelLabel) ? String(opts.fallbackMapelLabel) : ''
+            });
+        }
+        return list;
+    }
+
+    function renderPdfSectionToDoc(doc, sectionOpts, sharedMeta) {
+        let rows = (sectionOpts && Array.isArray(sectionOpts.rows)) ? sectionOpts.rows : [];
+        if (rows.length === 0) return;
+
+        let schoolName = sharedMeta.schoolName;
+        let tahunAjaran = sharedMeta.tahunAjaran;
+        let userLabel = sharedMeta.userLabel;
+        let printedDateStr = sharedMeta.printedDateStr;
+        let titimangsaText = sharedMeta.titimangsaText;
+        let reportTitle = (sectionOpts && sectionOpts.title) ? sectionOpts.title : 'LAPORAN REKAP NILAI HASIL UJIAN SISWA';
+        let filterLabel = (sectionOpts && sectionOpts.filterLabel) ? sectionOpts.filterLabel : 'Semua Data';
+
+        let totalData = rows.length;
+        let countTuntas = 0;
+        let sumNilai = 0;
+        let rowTuntasFlags = [];
+
+        let tableBody = rows.map(function (h, idx) {
+            let nilai = hitungNilaiProporsionalFrontend(null, 0, h.Nilai_PG);
+            let kkmVal = parseInt(h.KKM || String(DEFAULT_KKM_STANDAR), 10) || DEFAULT_KKM_STANDAR;
+            let isTuntas = (nilai >= kkmVal);
+            rowTuntasFlags.push(isTuntas);
+            if (isTuntas) countTuntas++;
+            sumNilai += nilai;
+            let mapelUjian = [h.Mata_Pelajaran, h.Nama_Ujian || h.ID_Ujian].filter(Boolean).join(' - ') || (h.ID_Ujian || '-');
+            let pelanggaran = parseInt(h.Jumlah_Pelanggaran || '0', 10) || 0;
+
+            return [
+                String(idx + 1),
+                String(h.ID_Hasil || '-'),
+                String(h.Nama_Siswa || '-'),
+                String(h.Kelas || '-'),
+                String(mapelUjian),
+                String(nilai),
+                String(kkmVal),
+                isTuntas ? 'Tuntas' : 'Belum Tuntas',
+                String(pelanggaran),
+                String(h.Waktu_Selesai || '-')
+            ];
+        });
+
+        let countBelum = totalData - countTuntas;
+        let avgNilai = totalData > 0 ? (sumNilai / totalData).toFixed(1) : '0';
+
+        doc.setFillColor(59, 154, 156);
+        doc.rect(14, 10, 269, 20, 'F');
+        doc.setTextColor(255, 255, 255);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(13);
+        doc.text(String(schoolName).toUpperCase(), 19, 18);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(9.5);
+        doc.text(reportTitle + (tahunAjaran ? (' • ' + tahunAjaran) : ''), 19, 25);
+
+        doc.setTextColor(30, 41, 59);
+        doc.setFontSize(8.5);
+        doc.text('Filter / Cakupan : ' + filterLabel, 14, 36);
+        doc.text('Dicetak Oleh      : ' + userLabel + ' (' + printedDateStr + ')', 14, 41);
+        doc.setFont('helvetica', 'bold');
+        doc.text('Ringkasan : ' + totalData + ' Siswa  |  Tuntas: ' + countTuntas + '  |  Belum Tuntas: ' + countBelum + '  |  Rata-rata: ' + avgNilai, 14, 46);
+
+        doc.autoTable({
+            startY: 50,
+            head: [['No', 'ID Hasil', 'Nama Siswa', 'Kelas', 'Mapel / Ujian', 'Nilai', 'KKM', 'Status', 'Pelanggaran', 'Waktu Selesai']],
+            body: tableBody,
+            theme: 'grid',
+            styles: { fontSize: 8, cellPadding: 2.2, textColor: [30, 41, 59] },
+            headStyles: { fillColor: [59, 154, 156], textColor: [255, 255, 255], fontStyle: 'bold' },
+            alternateRowStyles: { fillColor: [248, 250, 252] },
+            columnStyles: {
+                0: { halign: 'center', cellWidth: 10 },
+                1: { cellWidth: 24 },
+                3: { cellWidth: 20 },
+                5: { halign: 'center', cellWidth: 14, fontStyle: 'bold' },
+                6: { halign: 'center', cellWidth: 14 },
+                7: { halign: 'center', cellWidth: 24 },
+                8: { halign: 'center', cellWidth: 25 }
+            },
+            didParseCell: function (data) {
+                if (data.section === 'body' && (data.column.index === 5 || data.column.index === 7)) {
+                    let isRowTuntas = !!rowTuntasFlags[data.row.index];
+                    if (isRowTuntas) {
+                        data.cell.styles.fillColor = [220, 252, 231];
+                        data.cell.styles.textColor = [21, 128, 61];
+                        data.cell.styles.fontStyle = 'bold';
+                    } else {
+                        data.cell.styles.fillColor = [254, 226, 226];
+                        data.cell.styles.textColor = [185, 28, 28];
+                        data.cell.styles.fontStyle = 'bold';
+                    }
+                }
+            }
+        });
+
+        let signers = resolvePdfSignatureSigners(rows, sectionOpts);
+        let pageHeight = doc.internal.pageSize.getHeight() || 210;
+        let maxSafeY = pageHeight - 14;
+        let startSigY = ((doc.lastAutoTable && doc.lastAutoTable.finalY) ? doc.lastAutoTable.finalY : 60) + 12;
+
+        doc.setTextColor(30, 41, 59);
+        doc.setFontSize(9);
+
+        if (signers.length === 1) {
+            if (startSigY + 38 > maxSafeY) {
+                doc.addPage();
+                startSigY = 22;
+            }
+            let s = signers[0];
+            let sigX = 205;
+            doc.setFont('helvetica', 'normal');
+            doc.text(titimangsaText, sigX, startSigY);
+            let roleLine = s.mapelLabel ? ('Guru Pengampu (' + s.mapelLabel + '),') : 'Guru Pengampu,';
+            let wrappedRole = doc.splitTextToSize(roleLine, 75);
+            doc.text(wrappedRole, sigX, startSigY + 5);
+            let roleOffset = (wrappedRole.length - 1) * 4;
+            let nameY = startSigY + 26 + roleOffset;
+            doc.setFont('helvetica', 'bold');
+            doc.text(s.nama, sigX, nameY);
+            if (s.nip) {
+                doc.setFont('helvetica', 'normal');
+                doc.setFontSize(8);
+                doc.text('NIP. ' + s.nip, sigX, nameY + 4.5);
+            }
+        } else {
+            if (startSigY + 44 > maxSafeY) {
+                doc.addPage();
+                startSigY = 22;
+            }
+            doc.setFont('helvetica', 'normal');
+            doc.text(titimangsaText, 283, startSigY, { align: 'right' });
+            let curY = startSigY + 7;
+            let colsPerRow = 3;
+            let colWidths = 85;
+            let colStarts = [14, 106, 198];
+
+            for (let idx = 0; idx < signers.length; idx += colsPerRow) {
+                if (curY + 34 > maxSafeY) {
+                    doc.addPage();
+                    curY = 22;
+                }
+                let rowSlice = signers.slice(idx, idx + colsPerRow);
+                rowSlice.forEach(function (s, cIdx) {
+                    let x = colStarts[cIdx];
+                    doc.setFont('helvetica', 'normal');
+                    doc.setFontSize(8.5);
+                    let roleTxt = s.mapelLabel ? ('Guru Pengampu (' + s.mapelLabel + ')') : 'Guru Pengampu';
+                    let wrappedRole = doc.splitTextToSize(roleTxt, colWidths);
+                    doc.text(wrappedRole.slice(0, 2), x, curY);
+                    doc.setFont('helvetica', 'bold');
+                    doc.setFontSize(9);
+                    doc.text(s.nama, x, curY + 21);
+                    if (s.nip) {
+                        doc.setFont('helvetica', 'normal');
+                        doc.setFontSize(8);
+                        doc.text('NIP. ' + s.nip, x, curY + 25.5);
+                    }
+                });
+                curY += 34;
+            }
+        }
+    }
+
+    function generateNilaiSiswaPdfDocument(opts) {
+        let sectionsInput = (opts && Array.isArray(opts.sections))
+            ? opts.sections.filter(function (s) { return s && Array.isArray(s.rows) && s.rows.length > 0; })
+            : [];
+        let singleRows = (opts && Array.isArray(opts.rows)) ? opts.rows : [];
+
+        if (sectionsInput.length === 0 && singleRows.length === 0) {
+            return showAlert('Data Kosong', 'Belum ada data nilai siswa untuk dicetak ke PDF.', true);
+        }
+        if (!window.jspdf || typeof window.jspdf.jsPDF !== 'function') {
+            return showAlert('Library PDF Belum Siap', 'Library pembuat PDF gagal dimuat. Pastikan koneksi internet aktif lalu muat ulang halaman.', true);
+        }
+
+        let jsPDFCtor = window.jspdf.jsPDF;
+        let doc = new jsPDFCtor({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+        if (typeof doc.autoTable !== 'function') {
+            return showAlert('Plugin Tabel PDF Belum Siap', 'Plugin AutoTable PDF gagal dimuat. Muat ulang halaman lalu coba kembali.', true);
+        }
+
+        let sharedMeta = {
+            schoolName: (appState.systemSettings && appState.systemSettings.Nama_Sekolah) ? appState.systemSettings.Nama_Sekolah : 'PKBM Assolahiyah',
+            tahunAjaran: (appState.systemSettings && appState.systemSettings.Tahun_Ajaran) ? appState.systemSettings.Tahun_Ajaran : '',
+            userLabel: (appState.currentUser && appState.currentUser.nama) ? appState.currentUser.nama : '-',
+            printedDateStr: new Date().toLocaleString('id-ID', { dateStyle: 'long', timeStyle: 'short' }),
+            titimangsaText: 'Karawang, ' + new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' })
+        };
+
+        let sectionsToRender = (sectionsInput.length > 0) ? sectionsInput : [opts];
+        sectionsToRender.forEach(function (sec, idx) {
+            if (idx > 0) doc.addPage();
+            renderPdfSectionToDoc(doc, sec, sharedMeta);
+        });
+
+        let prefix = (opts && opts.filenamePrefix) ? opts.filenamePrefix : 'Laporan_Nilai_Siswa';
+        let safePrefix = String(prefix).replace(/[^a-zA-Z0-9_-]+/g, '_');
+        doc.save(safePrefix + '_' + new Date().toISOString().slice(0, 10) + '.pdf');
+    }
+
+    document.addEventListener('DOMContentLoaded', function () {
+        try {
+            let hydratedScriptEl = document.getElementById('serverHydratedSettings');
+            if (hydratedScriptEl) {
+                let rawHydrated = (hydratedScriptEl.textContent || '').trim();
+                if (rawHydrated && rawHydrated !== 'null' && rawHydrated.charAt(0) !== '<') {
+                    let parsedHydrated = JSON.parse(rawHydrated);
+                    if (parsedHydrated && typeof parsedHydrated === 'object') {
+                        appState.systemSettings = Object.assign({}, appState.systemSettings, parsedHydrated);
+                    }
+                }
+            }
+        } catch (e) { }
+
+        applySystemSettingsToUI();
+        initAppNavigationHistory();
+
+        let initialAudioUnlockHandler = function () {
+            unlockViolationAudioEngine();
+            document.removeEventListener('pointerdown', initialAudioUnlockHandler, true);
+            document.removeEventListener('keydown', initialAudioUnlockHandler, true);
+        };
+        document.addEventListener('pointerdown', initialAudioUnlockHandler, true);
+        document.addEventListener('keydown', initialAudioUnlockHandler, true);
+
+        let restoredUser = readActiveUserSession();
+        isInitialBootNavSetup = true;
+        try {
+            if (restoredUser && restoredUser.role) {
+                appState.currentUser = restoredUser;
+                if (restoredUser.role === 'admin') switchView('view-admin');
+                else if (restoredUser.role === 'guru') switchView('view-guru');
+                else switchView('view-siswa');
+                startRealtimeSyncEngine();
+            } else {
+                recordAppNavSnapshot({ view: 'view-role' }, true);
+            }
+        } finally {
+            isInitialBootNavSetup = false;
+        }
+
+        api.withSuccessHandler(function (response) {
+            try {
+                let res = JSON.parse(response);
+                if (res.status === 'success' && res.data) {
+                    appState.systemSettings = Object.assign({}, appState.systemSettings, res.data);
+                    applySystemSettingsToUI();
+                }
+            } catch (e) { }
+        }).getPengaturanSistem();
+    });
+</script>

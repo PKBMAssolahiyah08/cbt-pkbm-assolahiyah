@@ -1,0 +1,9 @@
+{
+  "name": "cbt-pkbm-assolahiyah",
+  "version": "1.0.0",
+  "private": true,
+  "description": "CBT PKBM Assolahiyah - Frontend Vercel (Hybrid Google Apps Script Backend)",
+  "scripts": {
+    "build": "node scripts/build-vercel.js"
+  }
+}

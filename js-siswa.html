@@ -1,0 +1,1641 @@
+<script>
+    // =====================================================================
+    // MODUL PORTAL SISWA & EXAM ENGINE (js-siswa.html)
+    // =====================================================================
+
+    let lastViolationTimestamp = 0;
+    let pendingReturnViolationAudio = false;
+    let examAntiCheatWatchdogTimer = null;
+    let examBaselineWidth = 0;
+    let examBaselineHeight = 0;
+    let examFocusGraceUntilMs = 0;
+    let lastContinuousFocusViolationMs = 0;
+    let lastResizeViolationMs = 0;
+    let lastExamTextInputBlurMs = 0;
+
+    // ==========================================
+    // 1. PORTAL SISWA (BERANDA, DAFTAR UJIAN & JADWAL TIMELINE)
+    // ==========================================
+    function initSiswaPortal() {
+        if (typeof appState === 'undefined') return;
+        releaseExamViewportLock();
+
+        if (!appState.currentUser && typeof readActiveUserSession === 'function') {
+            let restored = readActiveUserSession();
+            if (restored && restored.role === 'siswa') {
+                appState.currentUser = restored;
+            }
+        }
+        if (!appState.currentUser) return;
+
+        let titleEl = document.getElementById('siswaHeaderMainTitle');
+        if (titleEl) titleEl.innerText = appState.systemSettings.Nama_Sekolah || 'PKBM Assolahiyah';
+
+        let subTextEl = document.getElementById('siswaHeaderSubText');
+        if (subTextEl) subTextEl.innerText = 'Halo, ' + appState.currentUser.nama;
+
+        let kelasBadgeEl = document.getElementById('siswaHeaderKelasBadge');
+        if (kelasBadgeEl) kelasBadgeEl.innerText = appState.currentUser.kelas;
+
+        let subjectClassBadge = document.getElementById('siswaSubjectClassBadge');
+        if (subjectClassBadge) {
+            subjectClassBadge.innerText = appState.currentUser.kelas;
+        }
+
+        let inpNamaEl = document.getElementById('inputNama');
+        if (inpNamaEl) inpNamaEl.value = appState.currentUser.nama;
+
+        let inpKelasEl = document.getElementById('inputKelas');
+        if (inpKelasEl) inpKelasEl.value = appState.currentUser.kelas;
+
+        let kelasLabel = appState.currentUser.kelas || 'Kelas 12';
+        let paketLabel = (typeof getPaketLabelByKelas === 'function') ? getPaketLabelByKelas(kelasLabel) : '';
+        let lockedTextEl = document.getElementById('infoSiswaKelasLockedText');
+        if (lockedTextEl) {
+            lockedTextEl.innerText = (paketLabel && paketLabel !== 'Umum')
+                ? (kelasLabel + ' (' + paketLabel + ')')
+                : kelasLabel;
+        }
+
+        appState.siswaSubView = 'home';
+        appState.siswaSelectedSubject = '';
+        appState.siswaVisibleLimit = 10;
+        renderSiswaSubjectGrid();
+        openSiswaSubView('home');
+        fetchSiswaData(false);
+        if (typeof startSiswaScheduleTicker === 'function') {
+            startSiswaScheduleTicker();
+        }
+    }
+
+    function fetchSiswaData(forceRefresh = false, silent = false) {
+        if (typeof appState === 'undefined' || typeof api === 'undefined') return;
+        let kelasSiswa = appState.currentUser ? appState.currentUser.kelas : 'Kelas 12';
+        let cacheKeyUjian = 'siswaUjian|' + kelasSiswa;
+        let cacheKeyMapel = 'siswaMapelKelas|' + kelasSiswa;
+
+        if (!forceRefresh && appState.initialUjianAktif) {
+            let bundledUjian = appState.initialUjianAktif;
+            appState.initialUjianAktif = null;
+            setClientCache(cacheKeyUjian, bundledUjian);
+            appState.ujianList = bundledUjian;
+
+            if (appState.initialMapelKelas) {
+                let bundledMapel = appState.initialMapelKelas;
+                appState.initialMapelKelas = null;
+                setClientCache(cacheKeyMapel, bundledMapel);
+                appState.siswaMapelKelasList = bundledMapel;
+            }
+
+            renderSiswaSubjectGrid();
+            renderSiswaUjianCards();
+            renderSiswaScheduleView();
+            return;
+        }
+
+        let cacheEntryUjian = !forceRefresh ? getClientCacheEntry(cacheKeyUjian, 60000, 900000) : null;
+        let cacheEntryMapel = !forceRefresh ? getClientCacheEntry(cacheKeyMapel, 60000, 900000) : null;
+        if (cacheEntryUjian) {
+            appState.ujianList = cacheEntryUjian.data || [];
+            if (cacheEntryMapel) {
+                appState.siswaMapelKelasList = cacheEntryMapel.data || [];
+            }
+            renderSiswaSubjectGrid();
+            renderSiswaUjianCards();
+            renderSiswaScheduleView();
+            if (!cacheEntryUjian.isStale && (!cacheEntryMapel || !cacheEntryMapel.isStale)) return;
+        }
+
+        api.withSuccessHandler(function (response) {
+            let res = JSON.parse(response);
+            if (res.status === 'success') {
+                if (res.serverTimeWib && typeof syncServerTimeWib === 'function') syncServerTimeWib(res.serverTimeWib);
+                setClientCache(cacheKeyUjian, res.data || []);
+                appState.ujianList = res.data || [];
+                if (Array.isArray(res.mapelKelas)) {
+                    setClientCache(cacheKeyMapel, res.mapelKelas);
+                    appState.siswaMapelKelasList = res.mapelKelas;
+                }
+                renderSiswaSubjectGrid();
+                renderSiswaUjianCards();
+                renderSiswaScheduleView();
+            }
+        }).getUjianAktif(kelasSiswa);
+    }
+
+    function getSubjectCardVisual(mapelName, idx) {
+        let nameLow = String(mapelName || '').toLowerCase();
+        let palettes = [
+            { bg: 'bg-amber-50', color: 'text-amber-500' },
+            { bg: 'bg-sky-50', color: 'text-sky-500' },
+            { bg: 'bg-rose-50', color: 'text-rose-500' },
+            { bg: 'bg-emerald-50', color: 'text-emerald-500' },
+            { bg: 'bg-indigo-50', color: 'text-indigo-500' },
+            { bg: 'bg-orange-50', color: 'text-orange-500' },
+            { bg: 'bg-[#EBF6F6]', color: 'text-[#3B9A9C]' },
+            { bg: 'bg-purple-50', color: 'text-purple-500' }
+        ];
+        let pal = palettes[idx % palettes.length];
+        let icon = 'fa-book-open';
+
+        if (nameLow.indexOf('matematika') !== -1 || nameLow.indexOf('mtk') !== -1) {
+            icon = 'fa-calculator';
+            pal = { bg: 'bg-amber-50', color: 'text-amber-500' };
+        } else if (nameLow.indexOf('fisika') !== -1) {
+            icon = 'fa-atom';
+            pal = { bg: 'bg-sky-50', color: 'text-sky-500' };
+        } else if (nameLow.indexOf('kimia') !== -1) {
+            icon = 'fa-flask';
+            pal = { bg: 'bg-rose-50', color: 'text-rose-500' };
+        } else if (nameLow.indexOf('biologi') !== -1 || nameLow.indexOf('ipa') !== -1) {
+            icon = 'fa-dna';
+            pal = { bg: 'bg-emerald-50', color: 'text-emerald-500' };
+        } else if (nameLow.indexOf('inggris') !== -1 || nameLow.indexOf('english') !== -1) {
+            icon = 'fa-language';
+            pal = { bg: 'bg-indigo-50', color: 'text-indigo-500' };
+        } else if (nameLow.indexOf('indonesia') !== -1) {
+            icon = 'fa-book';
+            pal = { bg: 'bg-orange-50', color: 'text-orange-500' };
+        } else if (nameLow.indexOf('agama') !== -1 || nameLow.indexOf('pai') !== -1 || nameLow.indexOf('islam') !== -1) {
+            icon = 'fa-mosque';
+            pal = { bg: 'bg-[#EBF6F6]', color: 'text-[#3B9A9C]' };
+        } else if (nameLow.indexOf('tik') !== -1 || nameLow.indexOf('komputer') !== -1 || nameLow.indexOf('pemrograman') !== -1 || nameLow.indexOf('web') !== -1 || nameLow.indexOf('informatika') !== -1) {
+            icon = 'fa-laptop-code';
+            pal = { bg: 'bg-purple-50', color: 'text-purple-500' };
+        } else if (nameLow.indexOf('ips') !== -1 || nameLow.indexOf('sejarah') !== -1 || nameLow.indexOf('geografi') !== -1 || nameLow.indexOf('sosiologi') !== -1) {
+            icon = 'fa-globe-asia';
+            pal = { bg: 'bg-teal-50', color: 'text-teal-600' };
+        } else if (nameLow.indexOf('ekonomi') !== -1 || nameLow.indexOf('akuntansi') !== -1) {
+            icon = 'fa-chart-line';
+            pal = { bg: 'bg-emerald-50', color: 'text-emerald-600' };
+        } else if (nameLow.indexOf('pkn') !== -1 || nameLow.indexOf('pancasila') !== -1 || nameLow.indexOf('kewarganegaraan') !== -1) {
+            icon = 'fa-landmark';
+            pal = { bg: 'bg-red-50', color: 'text-red-500' };
+        } else if (nameLow.indexOf('seni') !== -1 || nameLow.indexOf('budaya') !== -1) {
+            icon = 'fa-palette';
+            pal = { bg: 'bg-pink-50', color: 'text-pink-500' };
+        } else if (nameLow.indexOf('pjok') !== -1 || nameLow.indexOf('olahraga') !== -1 || nameLow.indexOf('penjas') !== -1) {
+            icon = 'fa-running';
+            pal = { bg: 'bg-lime-50', color: 'text-lime-600' };
+        }
+
+        return { icon: icon, bg: pal.bg, color: pal.color };
+    }
+
+    function renderSiswaSubjectGrid() {
+        if (typeof appState === 'undefined') return;
+        let grid = document.getElementById('siswaSubjectGrid');
+        if (!grid) return;
+
+        let kelasAktif = appState.currentUser ? appState.currentUser.kelas : 'Kelas 12';
+        let mapelList = Array.isArray(appState.siswaMapelKelasList) ? appState.siswaMapelKelasList : [];
+        let kkmDefault = (typeof DEFAULT_KKM_STANDAR !== 'undefined') ? String(DEFAULT_KKM_STANDAR) : '70';
+
+        if (mapelList.length === 0) {
+            grid.className = 'bg-white rounded-2xl p-6 border border-slate-100 study-card-shadow text-center';
+            grid.innerHTML = '<div class="w-11 h-11 mx-auto rounded-2xl bg-[#EBF6F6] text-[#3B9A9C] flex items-center justify-center text-lg mb-2"><i class="fas fa-book-open"></i></div>' +
+                '<p class="text-xs font-extrabold text-slate-700">Belum Ada Mata Pelajaran untuk ' + escapeHtml(kelasAktif) + '</p>' +
+                '<p class="text-[11px] text-slate-400 mt-1">Mata pelajaran akan tampil otomatis setelah ditambahkan oleh Admin untuk kelas Anda.</p>';
+            return;
+        }
+
+        grid.className = 'grid grid-cols-2 sm:grid-cols-4 gap-3';
+        let html = '';
+        mapelList.forEach(function (m, idx) {
+            let namaMapel = (m.Nama_Mapel || '').trim();
+            let vis = getSubjectCardVisual(namaMapel, idx);
+            let ujianCount = (appState.ujianList || []).filter(function (u) {
+                return (u.Mata_Pelajaran || '').trim().toLowerCase() === namaMapel.toLowerCase();
+            }).length;
+            let subInfo = ujianCount > 0
+                ? (ujianCount + ' Jadwal Ujian')
+                : ('KKM ' + escapeHtml(m.KKM || kkmDefault));
+
+            html += '<div onclick="filterSiswaBySubject(\'' + escapeJsAttr(namaMapel) + '\')" class="bg-white rounded-2xl p-3.5 border border-slate-100 study-card-shadow hover:border-[#3B9A9C] transition-all cursor-pointer text-center group">';
+            html += '<div class="w-11 h-11 mx-auto rounded-2xl ' + vis.bg + ' ' + vis.color + ' flex items-center justify-center text-lg mb-2 group-hover:scale-105 transition-transform">';
+            html += '<i class="fas ' + vis.icon + '"></i></div>';
+            html += '<p class="text-[11px] sm:text-xs font-bold text-slate-700 truncate">' + escapeHtml(namaMapel) + '</p>';
+            html += '<p class="text-[10px] text-slate-400 mt-0.5 truncate">' + subInfo + '</p>';
+            html += '</div>';
+        });
+        grid.innerHTML = html;
+    }
+
+    function filterSiswaBySubject(mapelName) {
+        if (typeof appState === 'undefined') return;
+        appState.siswaSelectedSubject = mapelName;
+        appState.siswaVisibleLimit = 10;
+        openSiswaSubView('list');
+    }
+
+    function clearSiswaSubjectFilter() {
+        if (typeof appState === 'undefined') return;
+        appState.siswaSelectedSubject = '';
+        appState.siswaVisibleLimit = 10;
+        renderSiswaUjianCards();
+        forceScrollScreenTop();
+    }
+
+    function openSiswaSubView(subView) {
+        if (typeof appState === 'undefined') return;
+        appState.siswaSubView = subView;
+        ['home', 'list', 'jadwal'].forEach(function (v) {
+            let el = document.getElementById('siswa-view-' + v);
+            if (el) el.classList.toggle('hide', v !== subView);
+        });
+        let backBtn = document.getElementById('btnSiswaBack');
+        if (backBtn) backBtn.classList.toggle('hide', subView === 'home');
+
+        forceScrollScreenTop();
+
+        if (subView === 'list') renderSiswaUjianCards();
+        if (subView === 'jadwal') renderSiswaScheduleView();
+        if (typeof recordAppNavSnapshot === 'function') {
+            recordAppNavSnapshot({
+                view: 'view-siswa',
+                subView: subView,
+                subject: appState.siswaSelectedSubject || ''
+            });
+        }
+    }
+
+    function setSiswaListTab(tabName) {
+        if (typeof appState === 'undefined') return;
+        appState.siswaListTab = tabName;
+        appState.siswaVisibleLimit = 10;
+        let btnBelum = document.getElementById('tabSiswaBelumSelesai');
+        let btnSelesai = document.getElementById('tabSiswaSelesai');
+        if (btnBelum) {
+            btnBelum.className = (tabName === 'belum')
+                ? 'py-2.5 rounded-full text-xs font-extrabold bg-[#3B9A9C] text-white shadow-sm transition-all'
+                : 'py-2.5 rounded-full text-xs font-bold text-slate-500 hover:text-slate-800 transition-all';
+        }
+        if (btnSelesai) {
+            btnSelesai.className = (tabName === 'selesai')
+                ? 'py-2.5 rounded-full text-xs font-extrabold bg-[#3B9A9C] text-white shadow-sm transition-all'
+                : 'py-2.5 rounded-full text-xs font-bold text-slate-500 hover:text-slate-800 transition-all';
+        }
+        renderSiswaUjianCards();
+        forceScrollScreenTop();
+    }
+
+    function renderSiswaUjianCards() {
+        if (typeof appState === 'undefined') return;
+        let filterBadge = document.getElementById('siswaActiveFilterBadge');
+        if (filterBadge) {
+            if (appState.siswaSelectedSubject) {
+                filterBadge.classList.remove('hide');
+                let filterTextEl = document.getElementById('siswaActiveFilterText');
+                if (filterTextEl) filterTextEl.innerText = appState.siswaSelectedSubject;
+            } else {
+                filterBadge.classList.add('hide');
+            }
+        }
+
+        let q = (appState.siswaSearchQuery || '').toLowerCase();
+        let filtered = (appState.ujianList || []).filter(function (u) {
+            let isDone = !!appState.completedUjianIds[u.ID_Ujian];
+            if (appState.siswaListTab === 'belum' && isDone) return false;
+            if (appState.siswaListTab === 'selesai' && !isDone) return false;
+
+            if (appState.siswaSelectedSubject) {
+                if (!(u.Mata_Pelajaran || '').toLowerCase().includes(appState.siswaSelectedSubject.toLowerCase())) return false;
+            }
+            if (q) {
+                if (!(u.Nama_Ujian || '').toLowerCase().includes(q) && !(u.Mata_Pelajaran || '').toLowerCase().includes(q)) return false;
+            }
+            return true;
+        });
+
+        let container = document.getElementById('siswaUjianList');
+        let lazyArea = document.getElementById('siswaUjianLazyLoadArea');
+        if (!container) return;
+
+        if (filtered.length === 0) {
+            container.innerHTML = '<div class="bg-white rounded-3xl p-8 text-center border border-slate-100 study-card-shadow">' +
+                '<div class="w-14 h-14 mx-auto rounded-full bg-[#EBF6F6] text-[#3B9A9C] flex items-center justify-center text-xl mb-3"><i class="fas fa-folder-open"></i></div>' +
+                '<h4 class="font-extrabold text-slate-800 text-sm mb-1">Tidak Ada Ujian Ditemukan</h4>' +
+                '<p class="text-xs text-slate-400">Belum ada jadwal ujian pada kategori atau filter mata pelajaran ini.</p></div>';
+            if (lazyArea) lazyArea.classList.add('hide');
+            return;
+        }
+
+        let visibleItems = filtered.slice(0, appState.siswaVisibleLimit);
+        let html = '';
+        visibleItems.forEach(function (u) {
+            let isDone = !!appState.completedUjianIds[u.ID_Ujian];
+            let schedInfo = evaluateJadwalUjianStatusFrontend(u);
+            let jadwalText = formatJadwalUjianDisplay(u);
+            let jadwalSub = jadwalText ? ' • ' + jadwalText : '';
+
+            let statusBadge = '';
+            let cardOpacity = '';
+            if (isDone) {
+                statusBadge = '<span class="bg-emerald-50 text-emerald-700 border border-emerald-200 px-3 py-1 rounded-full text-[11px] font-extrabold">Selesai</span>';
+            } else if (schedInfo.code === 'BELUM_DIMULAI') {
+                statusBadge = '<div class="text-right"><span class="bg-amber-50 text-amber-700 border border-amber-200 px-3 py-1 rounded-full text-[11px] font-extrabold inline-block"><i class="fas fa-lock mr-1"></i>Belum Dimulai</span>' +
+                    (schedInfo.countdownText ? '<p class="text-[10px] font-mono font-bold text-amber-600 mt-1">' + escapeHtml(schedInfo.countdownText) + '</p>' : '') + '</div>';
+                cardOpacity = ' opacity-90';
+            } else if (schedInfo.code === 'JADWAL_BERAKHIR') {
+                statusBadge = '<span class="bg-rose-50 text-rose-600 border border-rose-200 px-3 py-1 rounded-full text-[11px] font-extrabold"><i class="fas fa-clock mr-1"></i>Jadwal Berakhir</span>';
+                cardOpacity = ' opacity-80';
+            } else {
+                statusBadge = '<span class="bg-[#EBF6F6] text-[#3B9A9C] px-3.5 py-1.5 rounded-full text-xs font-extrabold group-hover:bg-[#3B9A9C] group-hover:text-white transition-colors">Mulai Ujian</span>';
+            }
+
+            html += '<div onclick="pilihUjian(\'' + escapeJsAttr(u.ID_Ujian) + '\')" class="bg-white rounded-2xl p-5 border border-slate-100 study-card-shadow hover:border-[#3B9A9C] transition-all cursor-pointer flex items-center justify-between gap-4 group' + cardOpacity + '">';
+            html += '<div class="flex items-center space-x-4 min-w-0">';
+            html += '<div class="w-12 h-12 rounded-2xl bg-[#EBF6F6] text-[#3B9A9C] flex items-center justify-center text-xl shrink-0"><i class="fas fa-file-alt"></i></div>';
+            html += '<div class="min-w-0">';
+            html += '<p class="text-[11px] font-extrabold text-[#3B9A9C] uppercase tracking-wider">' + escapeHtml(u.Mata_Pelajaran) + '</p>';
+            html += '<h4 class="font-extrabold text-slate-800 text-sm sm:text-base truncate">' + escapeHtml(u.Nama_Ujian) + '</h4>';
+            html += '<p class="text-xs text-slate-400 mt-0.5"><i class="far fa-clock mr-1"></i>' + escapeHtml(u.Durasi_Menit) + ' Menit • ' + escapeHtml(u.Tingkat_Kelas || 'Semua Kelas') + escapeHtml(jadwalSub) + '</p>';
+            html += '</div></div>';
+            html += '<div class="shrink-0">' + statusBadge + '</div>';
+            html += '</div>';
+        });
+        container.innerHTML = html;
+
+        if (lazyArea) {
+            if (filtered.length > visibleItems.length) {
+                let sisa = filtered.length - visibleItems.length;
+                lazyArea.classList.remove('hide');
+                lazyArea.innerHTML = '<button type="button" onclick="loadMoreSiswaUjianCards()" class="px-5 py-2.5 rounded-xl bg-white border border-slate-200 hover:border-[#3B9A9C] text-[#3B9A9C] text-xs font-extrabold shadow-sm transition-colors">Tampilkan Lebih Banyak (' + sisa + ' ujian lagi)</button>';
+            } else {
+                lazyArea.classList.add('hide');
+            }
+        }
+    }
+
+    function loadMoreSiswaUjianCards() {
+        if (typeof appState === 'undefined') return;
+        appState.siswaVisibleLimit += 10;
+        renderSiswaUjianCards();
+    }
+
+    function renderSiswaScheduleView() {
+        if (typeof appState === 'undefined') return;
+        let stripEl = document.getElementById('siswaScheduleDaysStrip');
+        let highlightCard = document.getElementById('siswaHighlightUjianCard');
+        let timeline = document.getElementById('siswaTimelineList');
+        if (!stripEl || !highlightCard || !timeline) return;
+
+        let days = ['Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+        let nowParts = getCurrentWibParts();
+        let activeDayName = nowParts.dayName || days[0];
+        let stripHtml = '';
+        days.forEach(function (d) {
+            let active = (d.toLowerCase() === activeDayName.toLowerCase());
+            stripHtml += '<div class="py-2 rounded-xl text-xs font-bold ' + (active ? 'bg-[#3B9A9C] text-white shadow-sm' : 'text-slate-500') + '">' + d.slice(0, 3) + '</div>';
+        });
+        stripEl.innerHTML = stripHtml;
+
+        let firstOpenUjian = appState.ujianList.find(function (u) {
+            return !appState.completedUjianIds[u.ID_Ujian] && evaluateJadwalUjianStatusFrontend(u).canStart;
+        });
+        let firstUpcomingUjian = appState.ujianList.find(function (u) {
+            return !appState.completedUjianIds[u.ID_Ujian] && evaluateJadwalUjianStatusFrontend(u).code === 'BELUM_DIMULAI';
+        });
+        let firstUjian = firstOpenUjian || firstUpcomingUjian || appState.ujianList[0];
+
+        if (firstUjian) {
+            let firstSched = evaluateJadwalUjianStatusFrontend(firstUjian);
+            let jadwalFirst = formatJadwalUjianDisplay(firstUjian);
+            let badgeLabel = firstSched.canStart
+                ? 'Sesi Aktif Sekarang'
+                : (firstSched.code === 'BELUM_DIMULAI' ? 'Jadwal Mendatang' : 'Jadwal Ujian');
+            let btnLabel = firstSched.canStart
+                ? 'Kerjakan'
+                : (firstSched.code === 'BELUM_DIMULAI' ? 'Terkunci' : 'Berakhir');
+            let btnClass = firstSched.canStart
+                ? 'bg-white text-[#3B9A9C] px-4 py-2 rounded-xl text-xs font-extrabold shadow-sm shrink-0'
+                : 'bg-white/25 text-white border border-white/30 px-4 py-2 rounded-xl text-xs font-extrabold shrink-0';
+
+            highlightCard.innerHTML = '<div class="flex items-center justify-between gap-3">' +
+                '<div><span class="bg-white/20 px-2.5 py-0.5 rounded-full text-[11px] font-bold">' + badgeLabel + '</span>' +
+                '<h3 class="text-lg font-extrabold mt-1.5">' + escapeHtml(firstUjian.Mata_Pelajaran) + '</h3>' +
+                '<p class="text-xs text-teal-100">' + escapeHtml(firstUjian.Nama_Ujian) + ' • ' + escapeHtml(firstUjian.Durasi_Menit) + ' Menit' + (jadwalFirst ? ' • ' + escapeHtml(jadwalFirst) : '') + '</p>' +
+                (firstSched.countdownText ? '<p class="text-[11px] font-mono font-extrabold text-amber-200 mt-1"><i class="fas fa-hourglass-half mr-1"></i>' + escapeHtml(firstSched.countdownText) + '</p>' : '') +
+                '</div>' +
+                '<button type="button" onclick="pilihUjian(\'' + escapeJsAttr(firstUjian.ID_Ujian) + '\')" class="' + btnClass + '">' + btnLabel + '</button></div>';
+        } else {
+            highlightCard.innerHTML = '<p class="text-sm font-bold">Belum ada sesi ujian aktif untuk kelas Anda.</p>';
+        }
+
+        if (appState.ujianList.length === 0) {
+            timeline.innerHTML = '<p class="text-xs text-slate-400 text-center py-6">Tidak ada rangkaian jadwal ujian.</p>';
+            return;
+        }
+        let tHtml = '';
+        appState.ujianList.forEach(function (u, i) {
+            let isDone = !!appState.completedUjianIds[u.ID_Ujian];
+            let schedInfo = evaluateJadwalUjianStatusFrontend(u);
+            let jadwalText = formatJadwalUjianDisplay(u);
+            let waktuUtama = (u.Waktu_Ujian && u.Waktu_Ujian !== '-') ? u.Waktu_Ujian : ('Sesi ' + (i + 1));
+
+            let actionText = '';
+            let actionClass = 'text-xs font-extrabold text-[#3B9A9C]';
+            if (isDone) {
+                actionText = 'Selesai';
+                actionClass = 'text-xs font-extrabold text-emerald-600';
+            } else if (schedInfo.code === 'BELUM_DIMULAI') {
+                actionText = schedInfo.countdownText || 'Belum Dimulai';
+                actionClass = 'text-xs font-extrabold text-amber-600';
+            } else if (schedInfo.code === 'JADWAL_BERAKHIR') {
+                actionText = 'Berakhir';
+                actionClass = 'text-xs font-extrabold text-rose-500';
+            } else {
+                actionText = 'Masuk';
+            }
+
+            tHtml += '<div class="flex items-center space-x-3">';
+            tHtml += '<div class="w-24 text-right text-[11px] font-bold text-slate-400 shrink-0">' + escapeHtml(waktuUtama) + '</div>';
+            tHtml += '<div class="flex-1 bg-white rounded-2xl p-4 border border-slate-100 study-card-shadow flex items-center justify-between">';
+            tHtml += '<div><h5 class="font-bold text-slate-800 text-sm">' + escapeHtml(u.Mata_Pelajaran) + '</h5><p class="text-xs text-slate-400">' + escapeHtml(u.Nama_Ujian) + (jadwalText ? ' • ' + escapeHtml(jadwalText) : '') + '</p></div>';
+            tHtml += '<button type="button" onclick="pilihUjian(\'' + escapeJsAttr(u.ID_Ujian) + '\')" class="' + actionClass + '">' + escapeHtml(actionText) + '</button>';
+            tHtml += '</div></div>';
+        });
+        timeline.innerHTML = tHtml;
+    }
+
+    function pilihUjian(idUjian) {
+        if (typeof appState === 'undefined') return;
+        if (appState.completedUjianIds[idUjian]) {
+            return showAlert('Ujian Sudah Dikerjakan', 'Anda sudah menyelesaikan ujian ini pada sesi ini.', false);
+        }
+        let u = appState.ujianList.find(item => item.ID_Ujian === idUjian);
+        if (!u) return;
+
+        let schedInfo = evaluateJadwalUjianStatusFrontend(u);
+        if (!schedInfo.canStart) {
+            let alertTitle = (schedInfo.code === 'BELUM_DIMULAI') ? 'Ujian Belum Dimulai' : 'Jadwal Ujian Berakhir';
+            return showAlert(alertTitle, schedInfo.message, true);
+        }
+
+        let idInp = document.getElementById('inputIdUjian');
+        if (idInp) idInp.value = u.ID_Ujian;
+        let mapelEl = document.getElementById('modalTokenUjianMapel');
+        if (mapelEl) mapelEl.innerText = u.Mata_Pelajaran;
+        let titleEl = document.getElementById('modalTokenUjianTitle');
+        if (titleEl) titleEl.innerText = u.Nama_Ujian;
+        let jadwalText = formatJadwalUjianDisplay(u);
+        let durasiEl = document.getElementById('modalTokenUjianDurasi');
+        if (durasiEl) durasiEl.innerHTML = '<i class="far fa-clock mr-1"></i>Durasi: ' + escapeHtml(u.Durasi_Menit) + ' Menit' + (jadwalText ? ' • ' + escapeHtml(jadwalText) : '');
+        let tokenInp = document.getElementById('inputToken');
+        if (tokenInp) tokenInp.value = '';
+        let modalEl = document.getElementById('modalTokenSiswa');
+        if (modalEl) modalEl.classList.remove('hide');
+    }
+
+    function closeModalTokenSiswa() {
+        let modalEl = document.getElementById('modalTokenSiswa');
+        if (modalEl) modalEl.classList.add('hide');
+    }
+
+    function prosesMulaiUjian() {
+        if (typeof appState === 'undefined' || typeof api === 'undefined') return;
+        let namaEl = document.getElementById('inputNama');
+        let kelasEl = document.getElementById('inputKelas');
+        let idUjianEl = document.getElementById('inputIdUjian');
+        let tokenEl = document.getElementById('inputToken');
+
+        let nama = namaEl ? namaEl.value.trim() : '';
+        let kelas = kelasEl ? kelasEl.value : '';
+        let idUjian = idUjianEl ? idUjianEl.value : '';
+        let token = tokenEl ? tokenEl.value.trim().toUpperCase() : '';
+
+        if (!nama || !token) return showAlert('Data Belum Lengkap', 'Masukkan kode Token Ujian terlebih dahulu!', true);
+
+        let ujianObj = appState.ujianList.find(item => item.ID_Ujian === idUjian);
+        if (ujianObj) {
+            let schedCheck = evaluateJadwalUjianStatusFrontend(ujianObj);
+            if (!schedCheck.canStart) {
+                closeModalTokenSiswa();
+                let alertTitle = (schedCheck.code === 'BELUM_DIMULAI') ? 'Ujian Belum Dimulai' : 'Jadwal Ujian Berakhir';
+                return showAlert(alertTitle, schedCheck.message, true);
+            }
+        }
+
+        // Buka kunci audio peringatan anti-curang pada interaksi klik pertama siswa sebelum masuk ujian
+        if (typeof unlockViolationAudioEngine === 'function') {
+            unlockViolationAudioEngine();
+        }
+
+        appState.studentInfo = { nama: nama, kelas: kelas, idUjian: idUjian };
+        let btn = document.getElementById('btnMulaiUjian');
+        let origText = btn ? btn.innerText : 'Validasi & Mulai Ujian';
+        if (btn) {
+            btn.innerHTML = '<i class="fas fa-spinner fa-spin mr-2"></i>Memvalidasi...';
+            btn.disabled = true;
+        }
+
+        api.withSuccessHandler(function (response) {
+            if (btn) { btn.innerText = origText; btn.disabled = false; }
+            let res = JSON.parse(response);
+            if (res.status === 'success') {
+                closeModalTokenSiswa();
+                persiapkanUjian(res.data);
+            } else {
+                let failTitle = (res.scheduleCode === 'BELUM_DIMULAI')
+                    ? 'Ujian Belum Dimulai'
+                    : ((res.scheduleCode === 'JADWAL_BERAKHIR') ? 'Jadwal Ujian Berakhir' : 'Akses Ditolak');
+                showAlert(failTitle, res.message, true);
+            }
+        }).withFailureHandler(function (err) {
+            if (btn) { btn.innerText = origText; btn.disabled = false; }
+            showAlert('Error Koneksi', err.message, true);
+        }).mulaiUjian(idUjian, token);
+    }
+
+    function toggleSiswaSearchBar() {
+        let bar = document.getElementById('siswaSearchBarContainer');
+        if (!bar) return;
+        bar.classList.toggle('hide');
+        if (!bar.classList.contains('hide')) {
+            let inp = document.getElementById('inputSiswaSearch');
+            if (inp) inp.focus();
+        }
+    }
+
+    function handleSiswaSearchInput() {
+        if (typeof appState === 'undefined') return;
+        let inp = document.getElementById('inputSiswaSearch');
+        appState.siswaSearchQuery = inp ? inp.value.trim() : '';
+        if (appState.siswaSubView === 'home' && appState.siswaSearchQuery) {
+            openSiswaSubView('list');
+        } else {
+            renderSiswaUjianCards();
+        }
+    }
+
+    function openSiswaInfoModal() {
+        if (typeof appState === 'undefined' || !appState.currentUser) return;
+        let namaEl = document.getElementById('infoSiswaNama');
+        if (namaEl) namaEl.innerText = appState.currentUser.nama;
+        let userEl = document.getElementById('infoSiswaUsername');
+        if (userEl) userEl.innerText = appState.currentUser.username || '-';
+        let nisnEl = document.getElementById('infoSiswaNisn');
+        if (nisnEl) nisnEl.innerText = appState.currentUser.nisn || '-';
+        let kelasLabel = appState.currentUser.kelas || 'Kelas 12';
+        let paketLabel = (typeof getPaketLabelByKelas === 'function') ? getPaketLabelByKelas(kelasLabel) : '';
+        let lockedTextEl = document.getElementById('infoSiswaKelasLockedText');
+        if (lockedTextEl) {
+            lockedTextEl.innerText = (paketLabel && paketLabel !== 'Umum')
+                ? (kelasLabel + ' (' + paketLabel + ')')
+                : kelasLabel;
+        }
+        let modalEl = document.getElementById('modalSiswaInfo');
+        if (modalEl) modalEl.classList.remove('hide');
+    }
+
+    function closeSiswaInfoModal() {
+        let modalEl = document.getElementById('modalSiswaInfo');
+        if (modalEl) modalEl.classList.add('hide');
+    }
+
+    function handleSiswaBackNavigation() {
+        if (typeof appState === 'undefined') return;
+        if (typeof popAppNavigationStep === 'function' && popAppNavigationStep()) {
+            return;
+        }
+        appState.siswaSelectedSubject = '';
+        openSiswaSubView('home');
+    }
+
+    // ==========================================
+    // 2. EXAM ENGINE, FULL-VIEWPORT LOCK (OPSI A) & ANTI-CURANG BERSUARA
+    // ==========================================
+    function isExamTextInputFocused() {
+        try {
+            let el = document.activeElement;
+            if (!el || !el.tagName) return false;
+            let tag = el.tagName.toUpperCase();
+            return (tag === 'TEXTAREA' || tag === 'INPUT');
+        } catch (e) {
+            return false;
+        }
+    }
+
+    function isMobileDeviceForExamGuard() {
+        try {
+            let hasTouch = ('ontouchstart' in window) || ((navigator && navigator.maxTouchPoints) > 0);
+            let minScreenDim = Math.min((window.screen && screen.width) || 9999, (window.screen && screen.height) || 9999);
+            return !!(hasTouch && minScreenDim <= 900);
+        } catch (e) {
+            return false;
+        }
+    }
+
+    function checkExamFloatingOrSplitScreen() {
+        if (typeof appState === 'undefined' || !appState.isExamActive) return;
+        let nowMs = Date.now();
+        if (nowMs < examFocusGraceUntilMs) return;
+        if (isExamTextInputFocused() || (nowMs - lastExamTextInputBlurMs < 900)) return;
+
+        let currW = window.innerWidth || document.documentElement.clientWidth || 0;
+        let currH = window.innerHeight || document.documentElement.clientHeight || 0;
+        if (currW <= 0 || currH <= 0) return;
+
+        let triggeredReason = '';
+        let baseArea = examBaselineWidth * examBaselineHeight;
+        let currArea = currW * currH;
+
+        if (baseArea > 0 && currArea < baseArea * 0.68) {
+            triggeredReason = 'Mengubah Layar ke Mode Mengambang / Split-Screen';
+        } else if (isMobileDeviceForExamGuard() && window.screen) {
+            let minScr = Math.min(screen.width || currW, screen.height || currH);
+            let maxScr = Math.max(screen.width || currW, screen.height || currH);
+            let isPortrait = currH >= currW;
+            let isWidthShrunk = isPortrait ? (currW < minScr * 0.80) : (currW < maxScr * 0.78);
+            let isHeightShrunk = isPortrait ? (currH < maxScr * 0.48) : (currH < minScr * 0.58);
+            if (isWidthShrunk || isHeightShrunk) {
+                triggeredReason = 'Menggunakan Mode Mengambang / Split-Screen di HP';
+            }
+        }
+
+        if (triggeredReason && (nowMs - lastResizeViolationMs >= 4000)) {
+            lastResizeViolationMs = nowMs;
+            catatPelanggaran(triggeredReason);
+        }
+    }
+
+    function stopExamAntiCheatWatchdog() {
+        if (examAntiCheatWatchdogTimer) {
+            clearInterval(examAntiCheatWatchdogTimer);
+            examAntiCheatWatchdogTimer = null;
+        }
+    }
+
+    function startExamAntiCheatWatchdog() {
+        stopExamAntiCheatWatchdog();
+        examBaselineWidth = window.innerWidth || document.documentElement.clientWidth || 0;
+        examBaselineHeight = window.innerHeight || document.documentElement.clientHeight || 0;
+        examFocusGraceUntilMs = Date.now() + 1200;
+        lastContinuousFocusViolationMs = 0;
+        lastResizeViolationMs = 0;
+        try { window.focus(); } catch (e) { }
+
+        examAntiCheatWatchdogTimer = setInterval(function () {
+            if (typeof appState === 'undefined' || !appState.isExamActive) {
+                stopExamAntiCheatWatchdog();
+                return;
+            }
+            let nowMs = Date.now();
+            if (nowMs < examFocusGraceUntilMs) return;
+
+            syncExamViewportToVisualViewport();
+            checkExamFloatingOrSplitScreen();
+
+            if (typeof document.hasFocus === 'function' && !document.hasFocus()) {
+                if (nowMs - lastContinuousFocusViolationMs >= 4000) {
+                    lastContinuousFocusViolationMs = nowMs;
+                    pendingReturnViolationAudio = true;
+                    catatPelanggaran('Membuka Aplikasi Lain / Mode Mengambang');
+                }
+            }
+        }, 500);
+    }
+
+    function scrollExamBodyToTop() {
+        try {
+            if (typeof appState !== 'undefined' && appState.isExamPreviewMode && !appState.isExamActive) {
+                if (typeof resetViewportScrollTop === 'function') resetViewportScrollTop();
+                else window.scrollTo(0, 0);
+                return;
+            }
+            let scrollEl = document.getElementById('examScrollContainer');
+            if (scrollEl) scrollEl.scrollTop = 0;
+            let viewUjianEl = document.getElementById('view-ujian');
+            if (viewUjianEl) viewUjianEl.scrollTop = 0;
+        } catch (e) { }
+    }
+
+    function syncExamViewportToVisualViewport() {
+        try {
+            if (typeof appState === 'undefined' || !appState.isExamActive) return;
+            let viewUjianEl = document.getElementById('view-ujian');
+            if (!viewUjianEl) return;
+
+            let vv = window.visualViewport;
+            let targetTop = '0px';
+            let targetHeight = '';
+
+            if (vv && vv.height > 0) {
+                targetTop = Math.max(0, Math.round(vv.offsetTop || 0)) + 'px';
+                targetHeight = Math.max(200, Math.round(vv.height)) + 'px';
+            } else {
+                let h = window.innerHeight || (document.documentElement ? document.documentElement.clientHeight : 0);
+                if (h > 0) targetHeight = h + 'px';
+            }
+
+            if (viewUjianEl.style.top !== targetTop) {
+                viewUjianEl.style.top = targetTop;
+            }
+            if (targetHeight && viewUjianEl.style.height !== targetHeight) {
+                viewUjianEl.style.height = targetHeight;
+            }
+
+            if (window.scrollY > 0 || window.scrollX > 0) {
+                window.scrollTo(0, 0);
+            }
+        } catch (e) { }
+    }
+
+    function activateExamViewportLock() {
+        try {
+            if (document.documentElement) document.documentElement.classList.add('exam-lock-active');
+            if (document.body) document.body.classList.add('exam-lock-active');
+            let viewUjianEl = document.getElementById('view-ujian');
+            if (viewUjianEl) {
+                viewUjianEl.classList.add('exam-viewport-locked');
+            }
+            scrollExamBodyToTop();
+            syncExamViewportToVisualViewport();
+            window.history.pushState({ examLockGuard: true }, '', window.location.href);
+            if (typeof window.google !== 'undefined' && window.google.script && window.google.script.history && typeof window.google.script.history.push === 'function') {
+                window.google.script.history.push({ examLockGuard: true }, null, 'ujian-aktif');
+            }
+            if (typeof notifyAndroidBridgeExamLock === 'function') {
+                notifyAndroidBridgeExamLock(true);
+            }
+            window.focus();
+        } catch (e) { }
+    }
+
+    function releaseExamViewportLock() {
+        try {
+            stopExamAntiCheatWatchdog();
+            if (typeof notifyAndroidBridgeExamLock === 'function') {
+                notifyAndroidBridgeExamLock(false);
+            }
+            if (document.documentElement) document.documentElement.classList.remove('exam-lock-active');
+            if (document.body) document.body.classList.remove('exam-lock-active');
+            let viewUjianEl = document.getElementById('view-ujian');
+            if (viewUjianEl) {
+                viewUjianEl.classList.remove('exam-viewport-locked');
+                viewUjianEl.style.top = '';
+                viewUjianEl.style.height = '';
+            }
+        } catch (e) { }
+    }
+
+    function syncExamHeaderAndModeUI(isPreview, opts) {
+        let liveGroup = document.getElementById('examHeaderLiveMetaGroup');
+        let previewGroup = document.getElementById('examPreviewHeaderActions');
+        let scrollEl = document.getElementById('examScrollContainer');
+        let btnSubmitModal = document.getElementById('btnKumpulkanUjian');
+
+        if (liveGroup) liveGroup.classList.toggle('hide', !!isPreview);
+        if (previewGroup) previewGroup.classList.toggle('hide', !isPreview);
+        if (scrollEl) {
+            if (isPreview) scrollEl.classList.remove('exam-scroll-body');
+            else scrollEl.classList.add('exam-scroll-body');
+        }
+        if (btnSubmitModal) {
+            if (isPreview) {
+                btnSubmitModal.innerHTML = '<i class="fas fa-times mr-2"></i>Tutup Preview';
+                btnSubmitModal.onclick = tutupPreviewSoalUjian;
+            } else {
+                btnSubmitModal.innerHTML = '<i class="fas fa-paper-plane mr-2"></i>Kumpulkan Ujian';
+                btnSubmitModal.onclick = konfirmasiSelesai;
+            }
+        }
+        if (isPreview && opts) {
+            let mapelHeader = document.getElementById('examMapelHeader');
+            let subHeader = document.getElementById('examSiswaHeader');
+            if (mapelHeader) mapelHeader.innerText = opts.title || 'Preview Soal';
+            if (subHeader) subHeader.innerText = opts.subtitle || 'Mode Preview (Tampilan Siswa)';
+        }
+    }
+
+    function cleanupExamPreviewStateAndUI() {
+        if (typeof appState === 'undefined') return 'guru';
+        let retPortal = appState.examPreviewReturnPortal || 'guru';
+        appState.isExamPreviewMode = false;
+        appState.examPreviewReturnPortal = '';
+        appState.examPreviewFixedTitle = false;
+        appState.questions = [];
+        appState.answers = {};
+        appState.flagged = {};
+        appState.currentIndex = 0;
+        tutupModalDaftarSoal();
+        syncExamHeaderAndModeUI(false, null);
+        return retPortal;
+    }
+
+    function mulaiPreviewSoalUjian(soalList, opts) {
+        if (typeof appState === 'undefined') return;
+        let list = Array.isArray(soalList) ? soalList : [];
+        if (list.length === 0) {
+            return showAlert('Belum Ada Soal', 'Tidak ada butir soal untuk ditampilkan dalam preview.', true);
+        }
+
+        releaseExamViewportLock();
+        appState.isExamActive = false;
+        appState.isExamPreviewMode = true;
+        appState.examPreviewReturnPortal = (opts && opts.returnPortal) ? opts.returnPortal : 'guru';
+        appState.examPreviewFixedTitle = !!(opts && opts.fixedTitle);
+
+        let startIdx = 0;
+        if (opts && opts.startIdSoal) {
+            let targetId = String(opts.startIdSoal).trim().toUpperCase();
+            let foundIdx = list.findIndex(function (q) {
+                return q && String(q.ID_Soal || '').trim().toUpperCase() === targetId;
+            });
+            if (foundIdx >= 0) startIdx = foundIdx;
+        }
+
+        appState.questions = list;
+        appState.currentIndex = startIdx;
+        appState.answers = {};
+        appState.flagged = {};
+        appState.cheatCount = 0;
+
+        let subtitleText = (opts && opts.subtitle)
+            ? opts.subtitle
+            : ('Mode Preview (' + list.length + ' Soal)');
+
+        syncExamHeaderAndModeUI(true, {
+            title: (opts && opts.title) ? opts.title : (list[startIdx].Mata_Pelajaran || 'Preview Soal'),
+            subtitle: subtitleText
+        });
+
+        if (typeof showViewContainerOnly === 'function') {
+            showViewContainerOnly('view-ujian');
+        } else {
+            let v = document.getElementById('view-ujian');
+            if (v) v.classList.remove('hide');
+        }
+
+        if (typeof recordAppNavSnapshot === 'function') {
+            recordAppNavSnapshot({
+                view: 'view-ujian-preview',
+                returnPortal: appState.examPreviewReturnPortal
+            }, false);
+        }
+
+        tutupModalDaftarSoal();
+        renderGrid();
+        renderSoal();
+        scrollExamBodyToTop();
+    }
+
+    function tutupPreviewSoalUjian() {
+        if (typeof appState === 'undefined') return;
+        let retPortal = cleanupExamPreviewStateAndUI();
+        let targetView = (retPortal === 'admin') ? 'view-admin' : 'view-guru';
+
+        if (typeof markClosingPreviewTarget === 'function') {
+            markClosingPreviewTarget(targetView);
+        }
+        if (typeof showViewContainerOnly === 'function') {
+            showViewContainerOnly(targetView);
+        } else {
+            let vu = document.getElementById('view-ujian');
+            if (vu) vu.classList.add('hide');
+            let tv = document.getElementById(targetView);
+            if (tv) tv.classList.remove('hide');
+        }
+
+        if (typeof appNavStack !== 'undefined' && Array.isArray(appNavStack) && appNavStack.length > 1) {
+            let topItem = appNavStack[appNavStack.length - 1];
+            if (topItem && topItem.view === 'view-ujian-preview' && typeof popAppNavigationStep === 'function') {
+                popAppNavigationStep();
+            }
+        }
+    }
+
+    function openSoalBankPreviewWithFetch(cfg) {
+        if (typeof appState === 'undefined' || typeof api === 'undefined' || !cfg) return;
+
+        let loadedList = Array.isArray(cfg.loadedList) ? cfg.loadedList : [];
+        let totalCount = (typeof cfg.totalCount === 'number') ? cfg.totalCount : loadedList.length;
+        let startIdSoal = cfg.startIdSoal || '';
+
+        let launchPreview = function (items) {
+            if (!Array.isArray(items) || items.length === 0) {
+                return showAlert('Belum Ada Soal', cfg.emptyMessage || 'Belum ada butir soal untuk ditampilkan dalam preview.', true);
+            }
+            let finalItems = items;
+            if (startIdSoal) {
+                let targetIdUp = String(startIdSoal).trim().toUpperCase();
+                let foundInAll = items.some(function (q) {
+                    return q && String(q.ID_Soal || '').trim().toUpperCase() === targetIdUp;
+                });
+                if (!foundInAll && loadedList.length > 0) {
+                    finalItems = loadedList;
+                }
+            }
+            mulaiPreviewSoalUjian(finalItems, {
+                returnPortal: cfg.returnPortal || 'guru',
+                fixedTitle: !!cfg.fixedTitle,
+                title: cfg.title || 'Preview Soal',
+                subtitle: (cfg.subtitlePrefix ? cfg.subtitlePrefix : '') + finalItems.length + ' Soal)',
+                startIdSoal: startIdSoal
+            });
+        };
+
+        if (loadedList.length > 0 && totalCount <= loadedList.length) {
+            launchPreview(loadedList);
+            return;
+        }
+        if (totalCount === 0 && loadedList.length === 0) {
+            return showAlert('Belum Ada Soal', cfg.emptyMessage || 'Belum ada butir soal pada kelompok ini.', true);
+        }
+
+        let cacheKey = (cfg.cachePrefix || 'guruSoal|PREVIEW|') + JSON.stringify(cfg.reqObj || {});
+        let cacheEntry = (typeof getClientCacheEntry === 'function') ? getClientCacheEntry(cacheKey, 60000, 900000) : null;
+        if (cacheEntry && Array.isArray(cacheEntry.data) && cacheEntry.data.length > 0 && !cacheEntry.isStale) {
+            launchPreview(cacheEntry.data);
+            return;
+        }
+
+        let btnPrev = cfg.buttonId ? document.getElementById(cfg.buttonId) : null;
+        let origHtml = btnPrev ? btnPrev.innerHTML : '';
+        if (btnPrev) {
+            btnPrev.disabled = true;
+            btnPrev.innerHTML = '<i class="fas fa-spinner fa-spin mr-1.5"></i>Memuat...';
+        }
+
+        api.withSuccessHandler(function (response) {
+            if (btnPrev) {
+                btnPrev.disabled = false;
+                btnPrev.innerHTML = origHtml;
+            }
+            try {
+                let res = JSON.parse(response);
+                if (res && res.status === 'success') {
+                    let allItems = Array.isArray(res.data) ? res.data : [];
+                    if (typeof setClientCache === 'function') setClientCache(cacheKey, allItems);
+                    launchPreview(allItems);
+                } else {
+                    showAlert('Gagal Memuat Preview', (res && res.message) ? res.message : 'Gagal mengambil daftar soal.', true);
+                }
+            } catch (e) {
+                showAlert('Error Sistem', String(e), true);
+            }
+        }).withFailureHandler(function (err) {
+            if (btnPrev) {
+                btnPrev.disabled = false;
+                btnPrev.innerHTML = origHtml;
+            }
+            showAlert('Error Koneksi', (err && err.message) ? err.message : String(err), true);
+        }).getSemuaSoal(JSON.stringify(cfg.reqObj || {}));
+    }
+
+    function persiapkanUjian(data) {
+        if (typeof appState === 'undefined') return;
+        appState.isExamPreviewMode = false;
+        appState.examPreviewReturnPortal = '';
+        appState.examPreviewFixedTitle = false;
+        syncExamHeaderAndModeUI(false, null);
+        appState.activeExamData = data;
+        appState.questions = data.soal;
+        appState.currentIndex = 0;
+        appState.answers = {};
+        appState.flagged = {};
+        appState.cheatCount = 0;
+        lastViolationTimestamp = 0;
+        pendingReturnViolationAudio = false;
+        appState.timeLeft = (data.sisa_detik !== undefined && data.sisa_detik !== null && !isNaN(parseInt(data.sisa_detik, 10)))
+            ? Math.max(10, parseInt(data.sisa_detik, 10))
+            : ((parseInt(data.durasi, 10) || 60) * 60);
+        appState.isExamActive = true;
+        if (typeof stopRealtimeSyncEngine === 'function') {
+            stopRealtimeSyncEngine();
+        }
+        if (typeof unlockViolationAudioEngine === 'function') {
+            unlockViolationAudioEngine();
+        }
+
+        if (appState.questions.length === 0) {
+            appState.isExamActive = false;
+            releaseExamViewportLock();
+            if (typeof startRealtimeSyncEngine === 'function') startRealtimeSyncEngine();
+            return showAlert('Soal Kosong', 'Mata pelajaran ini belum memiliki butir soal.', true);
+        }
+
+        let mapelHeader = document.getElementById('examMapelHeader');
+        if (mapelHeader) mapelHeader.innerText = data.mapel;
+        let siswaHeader = document.getElementById('examSiswaHeader');
+        if (siswaHeader) siswaHeader.innerText = appState.studentInfo.nama + ' (' + appState.studentInfo.kelas + ')';
+        let cheatEl = document.getElementById('cheatCounter');
+        if (cheatEl) cheatEl.innerText = '0';
+
+        let timerEl = document.getElementById('timerDisplay');
+        if (timerEl) timerEl.classList.remove('animate-pulse');
+
+        if (typeof switchView === 'function') switchView('view-ujian');
+        tutupModalDaftarSoal();
+        activateExamViewportLock();
+        startExamAntiCheatWatchdog();
+        renderGrid();
+        renderSoal();
+        mulaiTimer();
+    }
+
+    function mulaiTimer() {
+        if (typeof appState === 'undefined') return;
+        clearInterval(appState.timerInterval);
+        appState.timerInterval = setInterval(function () {
+            if (typeof appState === 'undefined' || !appState.isExamActive) return;
+            appState.timeLeft--;
+
+            let hrs = Math.floor(appState.timeLeft / 3600);
+            let mins = Math.floor((appState.timeLeft % 3600) / 60);
+            let secs = appState.timeLeft % 60;
+
+            let timerEl = document.getElementById('timerDisplay');
+            if (timerEl) {
+                timerEl.innerText =
+                    (hrs < 10 ? '0' + hrs : hrs) + ':' +
+                    (mins < 10 ? '0' + mins : mins) + ':' +
+                    (secs < 10 ? '0' + secs : secs);
+
+                if (appState.timeLeft <= 300) {
+                    timerEl.classList.add('animate-pulse');
+                }
+            }
+
+            if (appState.timeLeft <= 0) {
+                clearInterval(appState.timerInterval);
+                eksekusiSubmitUjian(true);
+            }
+        }, 1000);
+    }
+
+    function renderSoal() {
+        if (typeof appState === 'undefined' || !appState.questions || appState.questions.length === 0) return;
+        let idx = appState.currentIndex;
+        let q = appState.questions[idx];
+        if (!q) return;
+
+        let nomorEl = document.getElementById('soalNomorAktif');
+        if (nomorEl) nomorEl.innerText = (idx + 1);
+        let tipeEl = document.getElementById('soalTipeBadge');
+        if (tipeEl) tipeEl.innerText = q.Tipe_Soal === 'PG' ? 'Pilihan Ganda' : 'Uraian / Esai';
+        if (appState.isExamPreviewMode && !appState.examPreviewFixedTitle) {
+            let mapelHdr = document.getElementById('examMapelHeader');
+            let subHdr = document.getElementById('examSiswaHeader');
+            if (mapelHdr) mapelHdr.innerText = q.Mata_Pelajaran || 'Preview Soal';
+            if (subHdr) {
+                let klsLbl = (typeof normalizeTingkatKelasFrontend === 'function')
+                    ? normalizeTingkatKelasFrontend(q.Tingkat_Kelas)
+                    : (q.Tingkat_Kelas || '-');
+                subHdr.innerText = klsLbl + ' • Mode Preview Admin (' + (idx + 1) + '/' + appState.questions.length + ')';
+            }
+        }
+        let tanyaEl = document.getElementById('soalPertanyaan');
+        if (tanyaEl) tanyaEl.innerText = q.Pertanyaan;
+
+        let imgCont = document.getElementById('soalGambarContainer');
+        let imgEl = document.getElementById('soalGambar');
+        let cleanImgUrl = (typeof normalizeDriveImageDisplayUrl === 'function') ? normalizeDriveImageDisplayUrl(q.Gambar_URL) : (q.Gambar_URL || '');
+        if (imgCont) {
+            if (cleanImgUrl !== '') {
+                if (imgEl) imgEl.src = cleanImgUrl;
+                imgCont.classList.remove('hide');
+            } else {
+                imgCont.classList.add('hide');
+            }
+        }
+
+        let checkRaguEl = document.getElementById('checkRagu');
+        if (checkRaguEl) checkRaguEl.checked = !!appState.flagged[idx];
+
+        let areaPG = document.getElementById('areaJawaban');
+        let areaEsai = document.getElementById('areaEsai');
+
+        if (q.Tipe_Soal === 'PG') {
+            if (areaPG) areaPG.classList.remove('hide');
+            if (areaEsai) areaEsai.classList.add('hide');
+
+            let opsiList = [
+                { huruf: 'A', teks: q.Opsi_A },
+                { huruf: 'B', teks: q.Opsi_B },
+                { huruf: 'C', teks: q.Opsi_C },
+                { huruf: 'D', teks: q.Opsi_D },
+                { huruf: 'E', teks: q.Opsi_E }
+            ];
+
+            let htmlOpsi = '';
+            opsiList.forEach(function (o) {
+                if (o.teks && o.teks.trim() !== '') {
+                    let isSelected = (appState.answers[idx] === o.huruf);
+                    let bgClass = isSelected ? 'bg-[#EBF6F6] border-[#3B9A9C] ring-2 ring-[#3B9A9C]/20' : 'bg-white border-slate-200 hover:bg-slate-50';
+                    let badgeClass = isSelected ? 'bg-[#3B9A9C] text-white' : 'bg-slate-100 text-slate-600';
+
+                    htmlOpsi += '<div onclick="pilihOpsi(\'' + o.huruf + '\')" class="cursor-pointer border rounded-2xl p-4 flex items-start space-x-3.5 transition-all ' + bgClass + '">';
+                    htmlOpsi += '<div class="w-8 h-8 rounded-xl flex items-center justify-center font-extrabold text-sm shrink-0 ' + badgeClass + '">' + o.huruf + '</div>';
+                    htmlOpsi += '<div class="text-slate-700 text-sm sm:text-base pt-1">' + escapeHtml(o.teks) + '</div></div>';
+                }
+            });
+            if (areaPG) areaPG.innerHTML = htmlOpsi;
+        } else {
+            if (areaPG) areaPG.classList.add('hide');
+            if (areaEsai) areaEsai.classList.remove('hide');
+            let inpEsai = document.getElementById('inputEsai');
+            if (inpEsai) inpEsai.value = appState.answers[idx] || '';
+        }
+
+        let btnPrev = document.getElementById('btnPrev');
+        if (btnPrev) {
+            btnPrev.disabled = (idx === 0);
+            btnPrev.classList.toggle('opacity-50', idx === 0);
+        }
+
+        let btnNext = document.getElementById('btnNext');
+        if (btnNext) {
+            if (idx === appState.questions.length - 1) {
+                if (appState.isExamPreviewMode) {
+                    btnNext.innerHTML = 'Tutup Preview <i class="fas fa-times ml-2"></i>';
+                    btnNext.onclick = tutupPreviewSoalUjian;
+                } else {
+                    btnNext.innerHTML = 'Selesai <i class="fas fa-check ml-2"></i>';
+                    btnNext.onclick = konfirmasiSelesai;
+                }
+            } else {
+                btnNext.innerHTML = 'Selanjutnya <i class="fas fa-chevron-right ml-2"></i>';
+                btnNext.onclick = function () { navigasiSoal(1); };
+            }
+        }
+
+        renderGrid();
+    }
+
+    function pilihOpsi(huruf) {
+        if (typeof appState === 'undefined') return;
+        appState.answers[appState.currentIndex] = huruf;
+        renderSoal();
+    }
+
+    function simpanJawabanLokal() {
+        if (typeof appState === 'undefined') return;
+        let inp = document.getElementById('inputEsai');
+        let val = inp ? inp.value : '';
+        if (val.trim() === '') delete appState.answers[appState.currentIndex];
+        else appState.answers[appState.currentIndex] = val;
+    }
+
+    function toggleRagu() {
+        if (typeof appState === 'undefined') return;
+        let chk = document.getElementById('checkRagu');
+        appState.flagged[appState.currentIndex] = chk ? chk.checked : false;
+        renderGrid();
+    }
+
+    function navigasiSoal(arah) {
+        if (typeof appState === 'undefined') return;
+        let newIdx = appState.currentIndex + arah;
+        if (newIdx >= 0 && newIdx < appState.questions.length) {
+            appState.currentIndex = newIdx;
+            renderSoal();
+            scrollExamBodyToTop();
+        }
+    }
+
+    function bukaModalDaftarSoal() {
+        let modalEl = document.getElementById('modalDaftarSoalUjian');
+        if (modalEl) modalEl.classList.remove('hide');
+    }
+
+    function tutupModalDaftarSoal() {
+        let modalEl = document.getElementById('modalDaftarSoalUjian');
+        if (modalEl) modalEl.classList.add('hide');
+    }
+
+    function pilihNomorSoalDariDaftar(idx) {
+        if (typeof appState === 'undefined') return;
+        appState.currentIndex = idx;
+        renderSoal();
+        tutupModalDaftarSoal();
+        scrollExamBodyToTop();
+    }
+
+    function renderGrid() {
+        if (typeof appState === 'undefined') return;
+        let gridEl = document.getElementById('gridSoal');
+        let progEl = document.getElementById('progressText');
+        if (!gridEl) return;
+
+        let html = '';
+        let answeredCount = 0;
+
+        appState.questions.forEach(function (_, i) {
+            let isAnswered = appState.answers[i] !== undefined && appState.answers[i] !== '';
+            if (isAnswered) answeredCount++;
+
+            let isFlagged = !!appState.flagged[i];
+            let isActive = (i === appState.currentIndex);
+
+            let colorClass = 'btn-grid-unanswered';
+            if (isFlagged) colorClass = 'btn-grid-flagged';
+            else if (isAnswered) colorClass = 'btn-grid-answered';
+
+            let activeClass = isActive ? 'btn-grid-active' : '';
+            html += '<button type="button" onclick="pilihNomorSoalDariDaftar(' + i + ')" class="h-10 rounded-xl font-bold text-xs border transition-all ' + colorClass + ' ' + activeClass + '">' + (i + 1) + '</button>';
+        });
+
+        gridEl.innerHTML = html;
+        if (progEl) progEl.innerText = answeredCount + ' / ' + appState.questions.length + ' Terjawab';
+    }
+
+    function konfirmasiSelesai() {
+        if (typeof appState === 'undefined') return;
+        if (appState.isExamPreviewMode) {
+            tutupPreviewSoalUjian();
+            return;
+        }
+        tutupModalDaftarSoal();
+        let total = appState.questions.length;
+        let terjawab = Object.keys(appState.answers).length;
+        let kosong = total - terjawab;
+
+        let msg = 'Anda telah menjawab ' + terjawab + ' dari ' + total + ' soal.';
+        if (kosong > 0) msg += ' Masih terdapat ' + kosong + ' soal yang belum dijawab!';
+        msg += ' Yakin ingin mengumpulkan ujian sekarang?';
+
+        let msgEl = document.getElementById('confirmSelesaiMessage');
+        if (msgEl) msgEl.innerText = msg;
+        let modalEl = document.getElementById('modalConfirmSelesai');
+        if (modalEl) modalEl.classList.remove('hide');
+    }
+
+    function tutupConfirmSelesai() {
+        let modalEl = document.getElementById('modalConfirmSelesai');
+        if (modalEl) modalEl.classList.add('hide');
+    }
+
+    function ensureViewUjianSelesaiContainer() {
+        let viewEl = document.getElementById('view-ujian-selesai');
+        if (!viewEl) {
+            viewEl = document.createElement('div');
+            viewEl.id = 'view-ujian-selesai';
+            viewEl.className = 'hide min-h-screen w-full flex items-center justify-center bg-[#EBF6F6] p-4 flex-col';
+            viewEl.innerHTML =
+                '<div class="bg-white p-8 rounded-3xl shadow-xl max-w-md w-full text-center border border-white">' +
+                '<div class="w-16 h-16 bg-[#EBF6F6] text-[#3B9A9C] rounded-full flex items-center justify-center text-3xl mx-auto mb-4">' +
+                '<i class="fas fa-check"></i>' +
+                '</div>' +
+                '<h2 class="text-2xl font-black text-slate-800 mb-1.5">Ujian Selesai!</h2>' +
+                '<p id="ujianSelesaiSubText" class="text-slate-500 text-xs mb-5">Jawaban Anda telah berhasil disimpan ke dalam sistem PKBM Assolahiyah.</p>' +
+                '<div id="ujianSelesaiSummaryCard" class="bg-[#F4F8F8] border border-slate-200/80 rounded-2xl p-4 mb-5"></div>' +
+                '<button type="button" onclick="kembaliKePortalSetelahUjian()" class="w-full py-3 bg-[#3B9A9C] hover:bg-[#2E7D7F] text-white rounded-xl font-bold shadow-md transition-all">Kembali ke Portal</button>' +
+                '</div>';
+            document.body.appendChild(viewEl);
+        }
+        return viewEl;
+    }
+
+    function forceScrollScreenTop() {
+        try {
+            if (typeof resetViewportScrollTop === 'function') {
+                resetViewportScrollTop();
+            } else {
+                window.scrollTo(0, 0);
+                if (document.documentElement) document.documentElement.scrollTop = 0;
+                if (document.body) document.body.scrollTop = 0;
+            }
+        } catch (e) { }
+    }
+
+    function eksekusiSubmitUjian(isAutoSubmit = false) {
+        if (typeof appState === 'undefined' || typeof api === 'undefined') return;
+        if (appState.isExamPreviewMode) {
+            tutupPreviewSoalUjian();
+            return;
+        }
+        tutupModalDaftarSoal();
+        tutupConfirmSelesai();
+        appState.isExamActive = false;
+        pendingReturnViolationAudio = false;
+        clearInterval(appState.timerInterval);
+        stopExamAntiCheatWatchdog();
+
+        if (typeof stopViolationAlertAudio === 'function') {
+            stopViolationAlertAudio();
+        }
+
+        let btnSubmit = document.getElementById('btnKumpulkanUjian');
+        let origBtnHtml = btnSubmit ? btnSubmit.innerHTML : '';
+        if (btnSubmit) {
+            btnSubmit.innerHTML = '<i class="fas fa-spinner fa-spin mr-2"></i>Mengirim Jawaban...';
+            btnSubmit.disabled = true;
+        }
+
+        let totalPG = 0;
+        let benar = 0;
+        let jawabanEsaiObj = {};
+
+        appState.questions.forEach(function (q, i) {
+            let ans = appState.answers[i] || '';
+            if (q.Tipe_Soal === 'PG') {
+                totalPG++;
+                if (ans !== '' && ans.toUpperCase() === (q.Kunci_Jawaban || '').trim().toUpperCase()) {
+                    benar++;
+                }
+            } else {
+                jawabanEsaiObj[q.ID_Soal || ('ESAI-' + (i + 1))] = ans;
+            }
+        });
+
+        let kkmDefault = (typeof DEFAULT_KKM_STANDAR !== 'undefined') ? DEFAULT_KKM_STANDAR : 70;
+        let nilaiPG = (typeof hitungNilaiProporsionalFrontend === 'function')
+            ? hitungNilaiProporsionalFrontend(benar, totalPG, 0)
+            : (totalPG > 0 ? Math.round((Math.min(benar, totalPG) / totalPG) * 100) : 0);
+        let kkmUjian = (appState.activeExamData && !isNaN(parseInt(appState.activeExamData.kkm, 10)))
+            ? parseInt(appState.activeExamData.kkm, 10)
+            : kkmDefault;
+
+        let payload = {
+            idUjian: appState.studentInfo.idUjian,
+            namaSiswa: appState.studentInfo.nama,
+            kelas: appState.studentInfo.kelas,
+            jumlahBenar: benar,
+            totalSoalPG: totalPG,
+            nilaiPG: nilaiPG,
+            jawabanEsai: JSON.stringify(jawabanEsaiObj),
+            jumlahPelanggaran: appState.cheatCount
+        };
+
+        api.withSuccessHandler(function (response) {
+            if (btnSubmit) {
+                btnSubmit.innerHTML = origBtnHtml;
+                btnSubmit.disabled = false;
+            }
+            let res = JSON.parse(response);
+            if (res.status === 'success') {
+                releaseExamViewportLock();
+                appState.completedUjianIds[appState.studentInfo.idUjian] = true;
+                if (typeof invalidateClientCache === 'function') {
+                    invalidateClientCache('adminHasil|');
+                    invalidateClientCache('adminSummary|');
+                }
+
+                let srvData = res.data || {};
+                let finalScore = (srvData.nilaiPG !== undefined && !isNaN(parseInt(srvData.nilaiPG, 10)))
+                    ? parseInt(srvData.nilaiPG, 10)
+                    : nilaiPG;
+                let finalKkm = (srvData.kkm !== undefined && !isNaN(parseInt(srvData.kkm, 10)))
+                    ? parseInt(srvData.kkm, 10)
+                    : kkmUjian;
+                let finalTotalSoal = (srvData.totalSoal !== undefined && !isNaN(parseInt(srvData.totalSoal, 10)) && parseInt(srvData.totalSoal, 10) > 0)
+                    ? parseInt(srvData.totalSoal, 10)
+                    : totalPG;
+                let isTuntas = (finalScore >= finalKkm);
+
+                let statusBadgeHtml = isTuntas
+                    ? '<span class="inline-flex items-center px-3 py-1 rounded-full text-xs font-extrabold bg-emerald-100 text-emerald-700"><i class="fas fa-check-circle mr-1.5"></i>Tuntas (KKM ' + finalKkm + ')</span>'
+                    : '<span class="inline-flex items-center px-3 py-1 rounded-full text-xs font-extrabold bg-amber-100 text-amber-700"><i class="fas fa-info-circle mr-1.5"></i>Belum Tuntas (KKM ' + finalKkm + ')</span>';
+
+                let infoBenarHtml = (finalTotalSoal > 0)
+                    ? '<p class="text-xs text-slate-500 mt-2">Jawaban Benar: <strong class="text-slate-700">' + Math.min(benar, finalTotalSoal) + '</strong> dari <strong class="text-slate-700">' + finalTotalSoal + '</strong> soal • Skala Maksimal 100</p>'
+                    : '<p class="text-xs text-slate-500 mt-2">Jawaban uraian akan diperiksa oleh Guru Pengampu.</p>';
+
+                let summaryInnerHtml = (finalTotalSoal > 0)
+                    ? '<p class="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1">Nilai Akhir Pilihan Ganda</p><div class="text-4xl font-black text-[#3B9A9C] mb-2">' + finalScore + '<span class="text-base font-bold text-slate-400"> / 100</span></div>' + statusBadgeHtml + infoBenarHtml
+                    : '<p class="text-xs font-bold text-slate-700">Ujian Uraian / Esai Selesai</p>' + infoBenarHtml;
+
+                ensureViewUjianSelesaiContainer();
+                let subTextEl = document.getElementById('ujianSelesaiSubText');
+                let summaryBoxEl = document.getElementById('ujianSelesaiSummaryCard');
+                if (subTextEl) {
+                    subTextEl.innerText = 'Jawaban Anda telah berhasil disimpan ke dalam sistem ' + (appState.systemSettings.Nama_Sekolah || 'PKBM Assolahiyah') + '.';
+                }
+                if (summaryBoxEl) {
+                    summaryBoxEl.innerHTML = summaryInnerHtml;
+                }
+
+                if (typeof switchView === 'function') switchView('view-ujian-selesai');
+                forceScrollScreenTop();
+                setTimeout(forceScrollScreenTop, 120);
+                if (typeof startRealtimeSyncEngine === 'function') startRealtimeSyncEngine();
+            } else {
+                appState.isExamActive = true;
+                activateExamViewportLock();
+                if (appState.timeLeft > 0) mulaiTimer();
+                showAlert('Gagal Mengirim Jawaban', res.message || 'Terjadi kesalahan saat menyimpan jawaban. Silakan klik Kumpulkan Ujian kembali.', true);
+            }
+        }).withFailureHandler(function (err) {
+            if (btnSubmit) {
+                btnSubmit.innerHTML = origBtnHtml;
+                btnSubmit.disabled = false;
+            }
+            appState.isExamActive = true;
+            activateExamViewportLock();
+            startExamAntiCheatWatchdog();
+            if (appState.timeLeft > 0) mulaiTimer();
+            showAlert('Koneksi Terputus Saat Mengirim', 'Jawaban Anda masih aman tersimpan di layar ini, namun gagal terkirim ke server (' + (err && err.message ? err.message : err) + '). Periksa koneksi internet Anda lalu klik Kumpulkan Ujian kembali.', true);
+        }).submitHasilUjian(JSON.stringify(payload));
+    }
+
+    function kembaliKePortalSetelahUjian() {
+        if (typeof appState === 'undefined') return;
+        tutupModalDaftarSoal();
+        stopExamAntiCheatWatchdog();
+        releaseExamViewportLock();
+        pendingReturnViolationAudio = false;
+        if (typeof stopViolationAlertAudio === 'function') {
+            stopViolationAlertAudio();
+        }
+        appState.activeExamData = null;
+        appState.questions = [];
+        appState.currentIndex = 0;
+        appState.answers = {};
+        appState.flagged = {};
+        appState.cheatCount = 0;
+        appState.isExamActive = false;
+        clearInterval(appState.timerInterval);
+
+        let timerEl = document.getElementById('timerDisplay');
+        if (timerEl) timerEl.classList.remove('animate-pulse');
+
+        if (!appState.currentUser && typeof readActiveUserSession === 'function') {
+            let restored = readActiveUserSession();
+            if (restored && restored.role) {
+                appState.currentUser = restored;
+            }
+        }
+
+        if (appState.currentUser && appState.currentUser.role === 'siswa') {
+            if (typeof switchView === 'function') switchView('view-siswa');
+            let viewSiswaEl = document.getElementById('view-siswa');
+            if (viewSiswaEl) viewSiswaEl.classList.remove('hide');
+            let homeSiswaEl = document.getElementById('siswa-view-home');
+            if (homeSiswaEl) homeSiswaEl.classList.remove('hide');
+            if (typeof startRealtimeSyncEngine === 'function') startRealtimeSyncEngine();
+        } else if (typeof switchView === 'function') {
+            switchView('view-role');
+        }
+
+        forceScrollScreenTop();
+        setTimeout(forceScrollScreenTop, 100);
+    }
+
+    function catatPelanggaran(alasan) {
+        if (typeof appState === 'undefined' || !appState.isExamActive) return;
+
+        let nowMs = Date.now();
+        if (nowMs - lastViolationTimestamp < 1200) {
+            return;
+        }
+        lastViolationTimestamp = nowMs;
+
+        appState.cheatCount++;
+        let cheatEl = document.getElementById('cheatCounter');
+        if (cheatEl) cheatEl.innerText = appState.cheatCount;
+
+        // Bunyikan suara peringatan pilihan Admin secara berulang & terkunci sampai siswa mengonfirmasi
+        if (typeof playViolationAlertAudio === 'function') {
+            playViolationAlertAudio(null, true);
+        }
+        if (document.hidden) {
+            pendingReturnViolationAudio = true;
+        }
+
+        let batas = (appState.activeExamData && appState.activeExamData.batas_pelanggaran !== undefined)
+            ? parseInt(appState.activeExamData.batas_pelanggaran, 10)
+            : parseInt(appState.systemSettings.Batas_Pelanggaran || '3', 10);
+
+        if (batas > 0 && appState.cheatCount >= batas) {
+            stopExamAntiCheatWatchdog();
+            showAlert('Batas Pelanggaran Tercapai!', 'Anda terdeteksi "' + alasan + '" sebanyak ' + appState.cheatCount + ' kali. Ujian otomatis dikumpulkan!', true);
+            setTimeout(function () { eksekusiSubmitUjian(true); }, 1800);
+        } else {
+            showAlert('Peringatan Pengawas! (' + appState.cheatCount + (batas > 0 ? '/' + batas : '') + ')', 'Terdeteksi aktivitas: ' + alasan + '. Dilarang meninggalkan layar ujian!', true);
+        }
+    }
+
+    // Perangkap Tombol Kembali (Back Button Trap Android & Browser) saat ujian aktif
+    window.addEventListener('popstate', function () {
+        if (typeof appState === 'undefined') return;
+        if (appState.isExamActive) {
+            try {
+                window.history.pushState({ examLockGuard: true }, '', window.location.href);
+            } catch (e) { }
+            catatPelanggaran('Menekan Tombol Kembali (Back)');
+        }
+    });
+
+    // Blokir Tombol Pintasan Keluar, Refresh & Tombol Volume Turun / Mute Saat Ujian Aktif
+    document.addEventListener('keydown', function (e) {
+        if (typeof appState === 'undefined' || !appState.isExamActive) return;
+        let keyLower = (e.key || '').toLowerCase();
+        let activeTag = (document.activeElement && document.activeElement.tagName) ? document.activeElement.tagName.toUpperCase() : '';
+        let isTypingField = (activeTag === 'INPUT' || activeTag === 'TEXTAREA');
+
+        if (keyLower === 'audiovolumedown' || keyLower === 'audiovolumemute' || keyLower === 'mediastop' || e.keyCode === 173 || e.keyCode === 174 || e.keyCode === 179) {
+            e.preventDefault();
+            e.stopPropagation();
+            if (typeof unlockViolationAudioEngine === 'function') {
+                unlockViolationAudioEngine();
+            }
+            if (typeof playViolationAlertAudio === 'function') {
+                playViolationAlertAudio(null, true);
+            }
+            return;
+        }
+        if (keyLower === 'escape' || e.keyCode === 27) {
+            e.preventDefault();
+            return;
+        }
+        if (keyLower === 'f5' || e.keyCode === 116 || ((e.ctrlKey || e.metaKey) && (keyLower === 'r' || keyLower === 'w'))) {
+            e.preventDefault();
+            catatPelanggaran('Mencoba Memuat Ulang / Menutup Halaman Ujian');
+            return;
+        }
+        if (e.altKey && (keyLower === 'arrowleft' || e.keyCode === 37)) {
+            e.preventDefault();
+            catatPelanggaran('Menekan Tombol Kembali (Back)');
+            return;
+        }
+        if (!isTypingField && (keyLower === 'backspace' || e.keyCode === 8)) {
+            e.preventDefault();
+        }
+    }, true);
+
+    // Peringatan Browser Jika Mencoba Menutup Tab / Berpindah URL Saat Ujian Berlangsung
+    window.addEventListener('beforeunload', function (e) {
+        if (typeof appState === 'undefined') return;
+        if (appState.isExamActive) {
+            e.preventDefault();
+            e.returnValue = 'Ujian sedang berlangsung! Anda dilarang keluar dari halaman ujian.';
+            return e.returnValue;
+        }
+    });
+
+    function resumeLockedViolationAudioIfNeeded() {
+        if (typeof appState === 'undefined' || !appState.isExamActive) return;
+        if (pendingReturnViolationAudio || (typeof isViolationAlarmLockedActive !== 'undefined' && isViolationAlarmLockedActive)) {
+            pendingReturnViolationAudio = false;
+            if (typeof playViolationAlertAudio === 'function') {
+                playViolationAlertAudio(null, true);
+            }
+        }
+    }
+
+    document.addEventListener('visibilitychange', function () {
+        if (typeof appState === 'undefined') return;
+        if (document.hidden && appState.isExamActive) {
+            catatPelanggaran('Berpindah Tab / Meminimalkan Layar');
+        } else if (!document.hidden && appState.isExamActive) {
+            resumeLockedViolationAudioIfNeeded();
+        } else if (!document.hidden && appState.currentUser && !appState.isExamActive && typeof runRealtimeSyncTick === 'function') {
+            runRealtimeSyncTick(true);
+        }
+    });
+
+    window.addEventListener('blur', function () {
+        if (typeof appState === 'undefined') return;
+        if (appState.isExamActive) {
+            pendingReturnViolationAudio = true;
+            lastContinuousFocusViolationMs = Date.now();
+            catatPelanggaran('Keluar Fokus Jendela / Mode Mengambang');
+        }
+    });
+
+    window.addEventListener('focus', resumeLockedViolationAudioIfNeeded);
+
+    window.addEventListener('pagehide', function () {
+        if (typeof appState === 'undefined') return;
+        if (appState.isExamActive) {
+            catatPelanggaran('Meninggalkan Halaman Ujian');
+        }
+    });
+
+    function handleExamViewportChange() {
+        syncExamViewportToVisualViewport();
+        checkExamFloatingOrSplitScreen();
+    }
+
+    window.addEventListener('resize', handleExamViewportChange);
+    if (window.visualViewport && typeof window.visualViewport.addEventListener === 'function') {
+        window.visualViewport.addEventListener('resize', handleExamViewportChange);
+        window.visualViewport.addEventListener('scroll', syncExamViewportToVisualViewport);
+    }
+
+    document.addEventListener('focusin', function (e) {
+        if (typeof appState === 'undefined' || !appState.isExamActive) return;
+        if (e && e.target && e.target.id === 'inputEsai') {
+            setTimeout(function () {
+                syncExamViewportToVisualViewport();
+                try {
+                    e.target.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+                } catch (err) { }
+            }, 150);
+            setTimeout(syncExamViewportToVisualViewport, 380);
+        }
+    });
+
+    document.addEventListener('focusout', function (e) {
+        if (e && e.target && e.target.id === 'inputEsai') {
+            lastExamTextInputBlurMs = Date.now();
+            setTimeout(syncExamViewportToVisualViewport, 250);
+        }
+    });
+
+    document.addEventListener('contextmenu', function (e) {
+        if (typeof appState === 'undefined') return;
+        if (appState.isExamActive) e.preventDefault();
+    });
+</script>

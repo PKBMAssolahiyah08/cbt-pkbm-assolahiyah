@@ -1,0 +1,3430 @@
+<script>
+    // =====================================================================
+    // MODUL ADMIN & FORM UJIAN/SOAL (js-admin.html)
+    // =====================================================================
+
+    // ==========================================
+    // 1. DASHBOARD SUPER ADMIN (PAGINATED & CACHED)
+    // ==========================================
+    function switchAdminMenu(menuId) {
+        if (typeof appState === 'undefined') return;
+        appState.adminActiveMenu = menuId;
+        ['overview', 'users', 'mapel', 'exams', 'results', 'settings'].forEach(function (m) {
+            let sec = document.getElementById('admin-view-' + m);
+            let nav = document.getElementById('nav-admin-' + m);
+            if (sec) sec.classList.add('hide');
+            if (nav) nav.className = 'w-full flex items-center px-4 py-3 text-slate-600 hover:bg-slate-50 rounded-xl font-medium text-sm transition-colors';
+        });
+
+        let targetSec = document.getElementById('admin-view-' + menuId);
+        let targetNav = document.getElementById('nav-admin-' + menuId);
+        if (targetSec) targetSec.classList.remove('hide');
+        if (targetNav) targetNav.className = 'w-full flex items-center px-4 py-3 bg-[#EBF6F6] text-[#3B9A9C] rounded-xl font-bold text-sm transition-colors';
+
+        let titles = {
+            overview: ['Ringkasan Sistem Web App', 'Pusat Kendali Administrator • ' + appState.systemSettings.Nama_Sekolah],
+            users: ['Manajemen Pengguna Terpisah', 'Kelola Akun Admin, Guru & Siswa per Sheet Kelas'],
+            mapel: ['Manajemen Mata Pelajaran', 'Atur Mapel, KKM & Token (Guru Pengampu Terisi Otomatis)'],
+            exams: ['Kontrol Ujian & Bank Soal', 'Kelola seluruh jadwal ujian dan soal terkelompok per Paket, Kelas & Mapel'],
+            results: ['Rekap Hasil Ujian', 'Pantau nilai akhir skala 100, ketuntasan KKM 70 & log pelanggaran'],
+            settings: ['Pengaturan Sistem', 'Konfigurasi global sekolah, registrasi, suara anti-curang & maintenance']
+        };
+        let headerTitleEl = document.getElementById('adminHeaderTitle');
+        let headerSubEl = document.getElementById('adminHeaderSubtitle');
+        if (headerTitleEl && titles[menuId]) headerTitleEl.innerText = titles[menuId][0];
+        if (headerSubEl && titles[menuId]) headerSubEl.innerText = titles[menuId][1];
+
+        if (appState.currentUser) {
+            let schoolEl = document.getElementById('adminSidebarSchoolName');
+            let userEl = document.getElementById('adminSidebarUserInfo');
+            if (schoolEl) schoolEl.innerText = appState.systemSettings.Nama_Sekolah;
+            if (userEl) userEl.innerText = appState.currentUser.nama + ' • ' + (appState.currentUser.jabatan || 'Super Admin');
+        }
+
+        if (menuId === 'overview') loadAdminOverview(false);
+        if (menuId === 'users') loadAdminUsers(false);
+        if (menuId === 'mapel') {
+            generateRandomMapelToken();
+            loadAdminMapel(false);
+        }
+        if (menuId === 'exams') {
+            setAdminExamSubTab(appState.adminExamSubTab || 'ujian', true);
+        } else if (typeof stopAdminScheduleTicker === 'function') {
+            stopAdminScheduleTicker();
+        }
+        if (menuId === 'results') loadAdminHasil(false);
+        if (menuId === 'settings') loadAdminSettingsForm();
+        if (typeof resetViewportScrollTop === 'function') {
+            resetViewportScrollTop();
+        }
+        if (typeof recordAppNavSnapshot === 'function') {
+            recordAppNavSnapshot({
+                view: 'view-admin',
+                menu: menuId,
+                examSubTab: (menuId === 'exams') ? (appState.adminExamSubTab || 'ujian') : ''
+            });
+        }
+    }
+
+    function forceRefreshAdminActiveView(silent = false) {
+        if (typeof appState === 'undefined') return;
+        let isSilent = (silent === true);
+        let menuId = appState.adminActiveMenu || 'overview';
+        if (menuId === 'overview') {
+            invalidateClientCache('adminSummary|');
+            loadAdminOverview(true, isSilent);
+        } else if (menuId === 'users') {
+            invalidateClientCache('adminUsers|');
+            loadAdminUsers(true, isSilent);
+        } else if (menuId === 'mapel') {
+            invalidateClientCache('adminMapel|');
+            loadAdminMapel(true, isSilent);
+        } else if (menuId === 'exams') {
+            if (appState.adminExamSubTab === 'soal') {
+                invalidateClientCache('adminSoal|');
+                loadAdminSoal(true, isSilent);
+            } else {
+                invalidateClientCache('adminUjian|');
+                loadAdminUjian(true, isSilent);
+            }
+        } else if (menuId === 'results') {
+            invalidateClientCache('adminHasil|');
+            loadAdminHasil(true, isSilent);
+        } else if (menuId === 'settings') {
+            loadAdminSettingsForm();
+        }
+    }
+
+    function loadAdminOverview(forceRefresh = false, silent = false) {
+        if (typeof appState === 'undefined' || typeof api === 'undefined') return;
+        if (!forceRefresh && appState.initialAdminSummary) {
+            let bundled = appState.initialAdminSummary;
+            appState.initialAdminSummary = null;
+            setClientCache('adminSummary|main', bundled);
+            renderAdminOverviewStats(bundled);
+            return;
+        }
+
+        let cacheEntry = !forceRefresh ? getClientCacheEntry('adminSummary|main', 60000, 900000) : null;
+        if (cacheEntry) {
+            renderAdminOverviewStats(cacheEntry.data);
+            if (!cacheEntry.isStale) return;
+        }
+
+        api.withSuccessHandler(function (response) {
+            let res = JSON.parse(response);
+            if (res.status === 'success' && res.data) {
+                setClientCache('adminSummary|main', res.data);
+                renderAdminOverviewStats(res.data);
+            }
+        }).getAdminDashboardSummary();
+    }
+
+    function renderAdminOverviewStats(data) {
+        if (!data) return;
+        let elAdmin = document.getElementById('statAdminCount');
+        let elGuru = document.getElementById('statAdminGuruCount');
+        let elSiswa = document.getElementById('statAdminSiswaCount');
+        let elMapel = document.getElementById('statAdminMapelCount');
+        let elUjian = document.getElementById('statAdminUjianCount');
+        let elUjianBadge = document.getElementById('statAdminUjianAktifBadge');
+        let elHasil = document.getElementById('statAdminHasilCount');
+
+        if (elAdmin) elAdmin.innerText = data.totalAdmin || 0;
+        if (elGuru) elGuru.innerText = data.totalGuru || 0;
+        if (elSiswa) elSiswa.innerText = data.totalSiswa || 0;
+        if (elMapel) elMapel.innerText = data.totalMapel || 0;
+        if (elUjian) elUjian.innerText = data.totalUjian || 0;
+        if (elUjianBadge) elUjianBadge.innerText = (data.ujianAktif || 0) + ' Aktif';
+        if (elHasil) elHasil.innerText = data.totalHasil || 0;
+
+        if (data.pengaturan && typeof appState !== 'undefined') {
+            appState.systemSettings = Object.assign({}, appState.systemSettings, data.pengaturan);
+            if (typeof applySystemSettingsToUI === 'function') applySystemSettingsToUI();
+        }
+    }
+
+    // ==========================================
+    // 2. MANAJEMEN PENGGUNA ADMIN (SISWA, GURU, ADMIN)
+    // ==========================================
+    function setAdminUserRoleTab(roleTab) {
+        if (typeof appState === 'undefined') return;
+        appState.adminUserRoleTab = roleTab;
+        appState.adminUsersPage = 1;
+        ['siswa', 'guru', 'admin'].forEach(function (r) {
+            let btn = document.getElementById('adminUserTab' + r.charAt(0).toUpperCase() + r.slice(1));
+            if (btn) {
+                btn.className = (r === roleTab)
+                    ? 'px-4 py-2 rounded-lg text-xs font-bold bg-[#3B9A9C] text-white shadow-sm transition-all'
+                    : 'px-4 py-2 rounded-lg text-xs font-bold text-slate-600 hover:text-slate-800 transition-all';
+            }
+        });
+        let kelasFilterEl = document.getElementById('adminUserKelasFilter');
+        if (kelasFilterEl) kelasFilterEl.classList.toggle('hide', roleTab !== 'siswa');
+        loadAdminUsers(false);
+    }
+
+    function onAdminUsersFilterChange() {
+        if (typeof appState === 'undefined') return;
+        appState.adminUsersPage = 1;
+        loadAdminUsers(false);
+    }
+
+    function goAdminUsersPage(newPage) {
+        if (typeof appState === 'undefined') return;
+        appState.adminUsersPage = newPage;
+        loadAdminUsers(false);
+    }
+
+    function changeAdminUsersLimit(newLimit) {
+        if (typeof appState === 'undefined') return;
+        appState.adminUsersLimit = newLimit;
+        appState.adminUsersPage = 1;
+        loadAdminUsers(false);
+    }
+
+    function loadAdminUsers(forceRefresh = false, silent = false) {
+        if (typeof appState === 'undefined' || typeof api === 'undefined') return;
+        let roleTab = appState.adminUserRoleTab || 'siswa';
+        let kelasFilterEl = document.getElementById('adminUserKelasFilter');
+        let searchInpEl = document.getElementById('adminUserSearchInput');
+        let kelasFilter = kelasFilterEl ? (kelasFilterEl.value || 'ALL') : 'ALL';
+        let searchQ = searchInpEl ? searchInpEl.value.trim() : '';
+
+        let reqObj = {
+            role: roleTab,
+            kelas: kelasFilter,
+            search: searchQ,
+            page: appState.adminUsersPage,
+            limit: appState.adminUsersLimit
+        };
+        let cacheKey = 'adminUsers|' + JSON.stringify(reqObj);
+
+        let titles = {
+            siswa: ['Daftar Akun Siswa (Terpisah per Sheet Kelas)', 'Sheet: Siswa_Kelas_4 s.d. Siswa_Kelas_12', 'NISN', 'Kelompok Kelas'],
+            guru: ['Daftar Akun Guru Pengajar', 'Sheet: Akun_Guru', 'NIP', 'Peran'],
+            admin: ['Daftar Akun Administrator', 'Sheet: Akun_Admin', 'Email / Username Login', 'Jabatan']
+        };
+        let tTitle = document.getElementById('adminUserTableTitle');
+        let tHint = document.getElementById('adminUserTableSheetHint');
+        let tInduk = document.getElementById('adminUserColInduk');
+        let tExtra = document.getElementById('adminUserColExtra');
+        if (tTitle) tTitle.innerText = titles[roleTab][0];
+        if (tHint) tHint.innerText = titles[roleTab][1];
+        if (tInduk) tInduk.innerText = titles[roleTab][2];
+        if (tExtra) tExtra.innerText = titles[roleTab][3];
+
+        let cacheEntry = !forceRefresh ? getClientCacheEntry(cacheKey, 60000, 900000) : null;
+        if (cacheEntry) {
+            appState.adminUsersList = cacheEntry.data.data || [];
+            appState.adminUsersPagination = cacheEntry.data.pagination || null;
+            renderAdminUsersTable();
+            if (!cacheEntry.isStale) return;
+        } else if (!silent) {
+            let tbody = document.getElementById('adminUsersTableBody');
+            renderTableSkeletonIfEmptyOrSwitching(tbody, 7, 5, silent, forceRefresh);
+        }
+
+        api.withSuccessHandler(function (response) {
+            let res = JSON.parse(response);
+            if (res.status === 'success') {
+                let payloadData = { data: res.data || [], pagination: res.pagination };
+                setClientCache(cacheKey, payloadData);
+                appState.adminUsersList = payloadData.data;
+                appState.adminUsersPagination = payloadData.pagination;
+                renderAdminUsersTable();
+            }
+        }).getPaginatedUsersForAdmin(JSON.stringify(reqObj));
+    }
+
+    function renderAdminUsersTable() {
+        if (typeof appState === 'undefined') return;
+        let roleTab = appState.adminUserRoleTab;
+        let filtered = appState.adminUsersList || [];
+        let totalCount = appState.adminUsersPagination ? appState.adminUsersPagination.totalItems : filtered.length;
+
+        let countBadgeEl = document.getElementById('adminUserCountBadge');
+        if (countBadgeEl) countBadgeEl.innerText = totalCount + ' Akun';
+        renderPaginationBar('adminUsersPaginationBar', appState.adminUsersPagination, 'goAdminUsersPage', 'changeAdminUsersLimit');
+
+        let tbody = document.getElementById('adminUsersTableBody');
+        if (!tbody) return;
+        if (filtered.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="7" class="px-6 py-8 text-center text-slate-400 text-xs">Tidak ada data akun ditemukan.</td></tr>';
+            return;
+        }
+
+        let html = '';
+        filtered.forEach(function (u) {
+            let nomorIndukVal = (roleTab === 'siswa') ? (u.NISN || u.Identitas_Login || '-') : (roleTab === 'guru' ? (u.NIP || u.Identitas_Login || '-') : (u.Identitas_Login || '-'));
+            let usernameVal = u.Username || u.Identitas_Login || '-';
+            html += '<tr class="hover:bg-slate-50/70 transition-colors">';
+            html += '<td class="px-6 py-3.5 font-mono text-xs font-bold text-[#3B9A9C]">' + escapeHtml(u.ID_User) + '</td>';
+            html += '<td class="px-6 py-3.5 font-bold text-slate-800">' + escapeHtml(u.Nama_Lengkap) + '</td>';
+            html += '<td class="px-6 py-3.5 font-mono text-xs text-slate-600">' + escapeHtml(nomorIndukVal) + '</td>';
+            html += '<td class="px-6 py-3.5 font-mono text-xs font-bold text-[#3B9A9C]">' + escapeHtml(usernameVal) + '</td>';
+            html += '<td class="px-6 py-3.5 font-mono text-xs text-slate-500">' + escapeHtml(u.Kata_Sandi) + '</td>';
+            html += '<td class="px-6 py-3.5 text-xs"><span class="bg-[#EBF6F6] text-[#3B9A9C] px-2.5 py-1 rounded-full font-bold">' + escapeHtml(u.Jabatan_Kelas || '-') + '</span></td>';
+            html += '<td class="px-6 py-3.5 text-center space-x-1.5">';
+            html += '<button type="button" onclick="editUserAdmin(\'' + escapeJsAttr(u.ID_User) + '\', \'' + roleTab + '\', \'' + escapeJsAttr(u.Jabatan_Kelas || '') + '\')" class="px-2.5 py-1.5 rounded-lg bg-[#EBF6F6] text-[#3B9A9C] hover:bg-[#3B9A9C] hover:text-white text-xs font-bold transition-colors"><i class="fas fa-edit"></i></button>';
+            html += '<button type="button" onclick="konfirmasiHapusUserAdmin(\'' + escapeJsAttr(u.ID_User) + '\', \'' + roleTab + '\', \'' + escapeJsAttr(u.Jabatan_Kelas || '') + '\', \'' + escapeJsAttr(u.Nama_Lengkap) + '\')" class="px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-600 hover:text-white text-xs font-bold transition-colors"><i class="fas fa-trash"></i></button>';
+            html += '</td></tr>';
+        });
+        tbody.innerHTML = html;
+    }
+
+    function bukaFormUserAdmin(defaultRole) {
+        if (typeof appState === 'undefined') return;
+        document.getElementById('modalFormUserAdminTitle').innerText = 'Tambah Pengguna Baru';
+        document.getElementById('inputAdminUserIsEdit').value = '0';
+        document.getElementById('inputAdminUserOldId').value = '';
+        document.getElementById('inputAdminUserOldKelas').value = '';
+        document.getElementById('inputAdminUserRole').value = defaultRole || appState.adminUserRoleTab || 'siswa';
+        document.getElementById('inputAdminUserRole').disabled = false;
+        document.getElementById('inputAdminUserNama').value = '';
+        document.getElementById('inputAdminUserLogin').value = '';
+        document.getElementById('inputAdminUserUsername').value = '';
+        document.getElementById('inputAdminUserPass').value = '';
+        toggleAdminUserRoleFields();
+        document.getElementById('modalFormUserAdmin').classList.remove('hide');
+    }
+
+    function tutupFormUserAdmin() {
+        let el = document.getElementById('modalFormUserAdmin');
+        if (el) el.classList.add('hide');
+    }
+
+    function toggleAdminUserRoleFields() {
+        let role = document.getElementById('inputAdminUserRole').value;
+        document.getElementById('adminUserFieldKelas').classList.toggle('hide', role !== 'siswa');
+        document.getElementById('adminUserFieldJabatan').classList.toggle('hide', role !== 'admin');
+        document.getElementById('adminUserFieldUsername').classList.toggle('hide', role === 'admin');
+
+        let lbl = document.getElementById('labelAdminUserInduk');
+        let inpLogin = document.getElementById('inputAdminUserLogin');
+        if (role === 'guru') {
+            lbl.innerText = 'NIP (Opsional)';
+            inpLogin.required = false;
+            inpLogin.placeholder = 'Kosongkan atau isi NIP jika ada';
+        } else if (role === 'admin') {
+            lbl.innerText = 'Email / Username Admin';
+            inpLogin.required = true;
+            inpLogin.placeholder = 'Contoh: admin@assolahiyah.sch.id';
+        } else {
+            lbl.innerText = 'NISN';
+            inpLogin.required = true;
+            inpLogin.placeholder = 'Masukkan NISN Siswa';
+        }
+    }
+
+    function editUserAdmin(idUser, role, kelas) {
+        if (typeof appState === 'undefined') return;
+        let normKelas = normalizeTingkatKelasFrontend(kelas).toLowerCase();
+        let u = (appState.adminUsersList || []).find(function (item) {
+            if (item.ID_User !== idUser) return false;
+            if (role === 'siswa' && normKelas) {
+                return normalizeTingkatKelasFrontend(item.Jabatan_Kelas || '').toLowerCase() === normKelas;
+            }
+            return true;
+        });
+        if (!u) return;
+
+        document.getElementById('modalFormUserAdminTitle').innerText = 'Edit Data Pengguna';
+        document.getElementById('inputAdminUserIsEdit').value = '1';
+        document.getElementById('inputAdminUserOldId').value = idUser;
+        document.getElementById('inputAdminUserOldKelas').value = kelas;
+        document.getElementById('inputAdminUserRole').value = role;
+        document.getElementById('inputAdminUserRole').disabled = true;
+        document.getElementById('inputAdminUserNama').value = u.Nama_Lengkap;
+        document.getElementById('inputAdminUserLogin').value = (role === 'siswa') ? (u.NISN || u.Identitas_Login || '') : (role === 'guru' ? (u.NIP || u.Identitas_Login || '') : (u.Identitas_Login || ''));
+        document.getElementById('inputAdminUserUsername').value = u.Username || u.Identitas_Login || '';
+        document.getElementById('inputAdminUserPass').value = u.Kata_Sandi;
+        if (role === 'siswa') document.getElementById('inputAdminUserKelas').value = u.Jabatan_Kelas;
+        if (role === 'admin') document.getElementById('inputAdminUserJabatan').value = u.Jabatan_Kelas;
+        toggleAdminUserRoleFields();
+        document.getElementById('modalFormUserAdmin').classList.remove('hide');
+    }
+
+    function submitFormUserAdmin() {
+        if (typeof appState === 'undefined' || typeof api === 'undefined') return;
+        let roleVal = document.getElementById('inputAdminUserRole').value;
+        let rawInduk = document.getElementById('inputAdminUserLogin').value.trim();
+        let usernameVal = document.getElementById('inputAdminUserUsername').value.trim().toLowerCase();
+
+        if (roleVal === 'guru' && !rawInduk) {
+            rawInduk = '-';
+        }
+
+        if (roleVal !== 'admin') {
+            if (!usernameVal) {
+                return showAlert('Username Wajib Diisi', 'Silakan isi Username unik untuk login akun ini!', true);
+            }
+            if (/\s/.test(usernameVal)) {
+                return showAlert('Format Username Salah', 'Username tidak boleh mengandung spasi!', true);
+            }
+        }
+
+        let isEditFlag = document.getElementById('inputAdminUserIsEdit').value === '1';
+        let payload = {
+            isEdit: isEditFlag,
+            oldId: document.getElementById('inputAdminUserOldId').value,
+            oldKelas: document.getElementById('inputAdminUserOldKelas').value,
+            role: roleVal,
+            namaLengkap: document.getElementById('inputAdminUserNama').value.trim(),
+            nisn: roleVal === 'siswa' ? rawInduk : '',
+            nip: roleVal === 'guru' ? rawInduk : '',
+            identifier: rawInduk,
+            username: roleVal === 'admin' ? rawInduk : usernameVal,
+            passcode: document.getElementById('inputAdminUserPass').value.trim(),
+            kelasJabatan: roleVal === 'siswa'
+                ? document.getElementById('inputAdminUserKelas').value
+                : (roleVal === 'admin' ? document.getElementById('inputAdminUserJabatan').value.trim() : 'Guru Pengajar')
+        };
+
+        let btn = document.getElementById('btnSubmitFormUserAdmin');
+        let origText = btn.innerText;
+        btn.innerHTML = '<i class="fas fa-spinner fa-spin mr-1"></i>Menyimpan...';
+        btn.disabled = true;
+
+        api.withSuccessHandler(function (response) {
+            btn.innerText = origText; btn.disabled = false;
+            let res = JSON.parse(response);
+            if (res.status === 'success') {
+                tutupFormUserAdmin();
+                if (res.data && appState.adminUserRoleTab === payload.role) {
+                    if (isEditFlag && payload.oldId) {
+                        let oldKelasNorm = normalizeTingkatKelasFrontend(payload.oldKelas || '').toLowerCase();
+                        let idx = appState.adminUsersList.findIndex(function (item) {
+                            if (item.ID_User !== payload.oldId) return false;
+                            if (payload.role === 'siswa' && oldKelasNorm) {
+                                return normalizeTingkatKelasFrontend(item.Jabatan_Kelas || '').toLowerCase() === oldKelasNorm;
+                            }
+                            return true;
+                        });
+                        if (idx > -1) appState.adminUsersList[idx] = res.data;
+                        else appState.adminUsersList.unshift(res.data);
+                    } else {
+                        appState.adminUsersList.unshift(res.data);
+                        if (appState.adminUsersPagination) {
+                            appState.adminUsersPagination.totalItems = (appState.adminUsersPagination.totalItems || 0) + 1;
+                        }
+                    }
+                    renderAdminUsersTable();
+                }
+                invalidateClientCache('adminUsers|');
+                invalidateClientCache('adminSummary|');
+                invalidateClientCache('guruMaster|');
+                if (appState.adminUserRoleTab === payload.role) {
+                    loadAdminUsers(true, true);
+                }
+                showAlert('Berhasil', res.message, false);
+            } else {
+                showAlert('Gagal', res.message, true);
+            }
+        }).simpanUserAdmin(JSON.stringify(payload));
+    }
+
+    function konfirmasiHapusUserAdmin(idUser, role, kelas, nama) {
+        if (typeof appState === 'undefined' || typeof api === 'undefined') return;
+        document.getElementById('confirmAdminTitle').innerText = 'Hapus Akun Pengguna?';
+        let targetInfo = (role === 'siswa' && kelas) ? (idUser + ' • ' + kelas) : idUser;
+        document.getElementById('confirmAdminMessage').innerText = 'Anda yakin ingin menghapus akun "' + nama + '" (' + targetInfo + ')? Tindakan ini tidak dapat dibatalkan.';
+        appState.adminConfirmCallback = function () {
+            api.withSuccessHandler(function (response) {
+                let res = JSON.parse(response);
+                if (res.status === 'success') {
+                    let targetKelasNorm = normalizeTingkatKelasFrontend(kelas || '').toLowerCase();
+                    appState.adminUsersList = (appState.adminUsersList || []).filter(function (item) {
+                        if (item.ID_User !== idUser) return true;
+                        if (role === 'siswa' && targetKelasNorm) {
+                            return normalizeTingkatKelasFrontend(item.Jabatan_Kelas || '').toLowerCase() !== targetKelasNorm;
+                        }
+                        return false;
+                    });
+                    if (appState.adminUsersPagination && appState.adminUsersPagination.totalItems > 0) {
+                        appState.adminUsersPagination.totalItems--;
+                    }
+                    renderAdminUsersTable();
+                    invalidateClientCache('adminUsers|');
+                    invalidateClientCache('adminSummary|');
+                    invalidateClientCache('guruMaster|');
+                    loadAdminUsers(true, true);
+                    showAlert('Terhapus', res.message, false);
+                } else {
+                    showAlert('Gagal', res.message, true);
+                }
+            }).hapusUserAdmin(JSON.stringify({ idUser: idUser, role: role, kelas: kelas }));
+        };
+        document.getElementById('modalConfirmAdmin').classList.remove('hide');
+    }
+
+    function eksekusiConfirmAdmin() {
+        tutupConfirmAdmin();
+        if (typeof appState !== 'undefined' && typeof appState.adminConfirmCallback === 'function') {
+            appState.adminConfirmCallback();
+            appState.adminConfirmCallback = null;
+        }
+    }
+
+    function tutupConfirmAdmin() {
+        let el = document.getElementById('modalConfirmAdmin');
+        if (el) el.classList.add('hide');
+    }
+
+    // ==========================================
+    // 3. MANAJEMEN MATA PELAJARAN ADMIN
+    // ==========================================
+    function getPaketMetadataByCode(paketCode) {
+        if (paketCode === 'PAKET_A') {
+            return { code: 'PAKET_A', label: 'Paket A (Kelas 4-6)', kelasList: ['Kelas 4', 'Kelas 5', 'Kelas 6'] };
+        }
+        if (paketCode === 'PAKET_B') {
+            return { code: 'PAKET_B', label: 'Paket B (Kelas 7-9)', kelasList: ['Kelas 7', 'Kelas 8', 'Kelas 9'] };
+        }
+        if (paketCode === 'PAKET_C') {
+            return { code: 'PAKET_C', label: 'Paket C (Kelas 10-12)', kelasList: ['Kelas 10', 'Kelas 11', 'Kelas 12'] };
+        }
+        return {
+            code: 'ALL',
+            label: 'Semua Paket (Kelas 4 - 12)',
+            kelasList: ['Kelas 4', 'Kelas 5', 'Kelas 6', 'Kelas 7', 'Kelas 8', 'Kelas 9', 'Kelas 10', 'Kelas 11', 'Kelas 12']
+        };
+    }
+
+    function updateAdminMapelFilterUI() {
+        if (typeof appState === 'undefined') return;
+        let paketCode = appState.adminSelectedMapelPaket || 'ALL';
+        let paketMeta = getPaketMetadataByCode(paketCode);
+
+        if (paketMeta.kelasList.indexOf(appState.adminSelectedMapelKelas) === -1) {
+            appState.adminSelectedMapelKelas = paketMeta.kelasList[0];
+        }
+
+        let activeKelas = appState.adminSelectedMapelKelas;
+
+        document.querySelectorAll('.admin-mapel-paket-btn').forEach(function (btn) {
+            let pVal = btn.getAttribute('data-paket');
+            btn.className = (pVal === paketCode)
+                ? 'admin-mapel-paket-btn px-3.5 py-1.5 rounded-xl text-xs font-bold bg-[#3B9A9C] text-white shadow-sm transition-all'
+                : 'admin-mapel-paket-btn px-3.5 py-1.5 rounded-xl text-xs font-bold bg-slate-100 text-slate-600 hover:bg-slate-200 transition-all';
+        });
+
+        document.querySelectorAll('.admin-mapel-kelas-btn').forEach(function (btn) {
+            let kVal = btn.getAttribute('data-kelas');
+            let inPaket = paketMeta.kelasList.indexOf(kVal) !== -1;
+            btn.classList.toggle('hide', !inPaket);
+            btn.className = 'admin-mapel-kelas-btn px-3 py-1.5 rounded-xl text-xs font-bold transition-all ' +
+                (inPaket ? '' : 'hide ') +
+                (kVal === activeKelas ? 'bg-[#3B9A9C] text-white shadow-sm' : 'bg-slate-100 text-slate-600 hover:bg-slate-200');
+        });
+
+        let headingEl = document.getElementById('adminMapelActiveClassHeading');
+        if (headingEl) headingEl.innerText = activeKelas + ' (' + getPaketLabelByKelas(activeKelas) + ')';
+
+        let toggleBtn = document.getElementById('btnToggleSemuaKelasMapel');
+        let filterBadge = document.getElementById('adminMapelActiveFilterLabel');
+
+        if (toggleBtn && filterBadge) {
+            if (appState.adminMapelFilterBySpecificClass) {
+                toggleBtn.innerText = 'Tampilkan Semua di Paket';
+                toggleBtn.className = 'px-3.5 py-1.5 rounded-xl text-xs font-bold bg-[#EBF6F6] text-[#3B9A9C] hover:bg-[#3B9A9C] hover:text-white transition-colors';
+                filterBadge.innerText = 'Menampilkan: ' + activeKelas + ' (' + getPaketLabelByKelas(activeKelas) + ')';
+            } else {
+                toggleBtn.innerText = 'Filter Hanya ' + activeKelas;
+                toggleBtn.className = 'px-3.5 py-1.5 rounded-xl text-xs font-bold bg-[#3B9A9C] text-white shadow-sm transition-colors';
+                filterBadge.innerText = 'Menampilkan: ' + paketMeta.label;
+            }
+        }
+
+        let activeStatus = appState.adminSelectedMapelPengampuStatus || 'ALL';
+        document.querySelectorAll('.admin-mapel-pengampu-btn').forEach(function (btn) {
+            let st = btn.getAttribute('data-pengampu-status');
+            btn.className = (st === activeStatus)
+                ? 'admin-mapel-pengampu-btn px-3.5 py-1.5 rounded-xl text-xs font-bold bg-[#3B9A9C] text-white shadow-sm transition-all'
+                : 'admin-mapel-pengampu-btn px-3.5 py-1.5 rounded-xl text-xs font-bold bg-slate-100 text-slate-600 hover:bg-slate-200 transition-all';
+        });
+    }
+
+    function selectAdminMapelPaket(paketCode) {
+        if (typeof appState === 'undefined') return;
+        appState.adminSelectedMapelPaket = paketCode;
+        appState.adminMapelFilterBySpecificClass = false;
+        appState.adminMapelPage = 1;
+        updateAdminMapelFilterUI();
+        loadAdminMapel(false);
+    }
+
+    function selectAdminMapelKelas(kelasName) {
+        if (typeof appState === 'undefined') return;
+        appState.adminSelectedMapelKelas = kelasName;
+        appState.adminMapelFilterBySpecificClass = true;
+        appState.adminMapelPage = 1;
+        updateAdminMapelFilterUI();
+        loadAdminMapel(false);
+    }
+
+    function toggleAdminMapelShowAll() {
+        if (typeof appState === 'undefined') return;
+        appState.adminMapelFilterBySpecificClass = !appState.adminMapelFilterBySpecificClass;
+        appState.adminMapelPage = 1;
+        updateAdminMapelFilterUI();
+        loadAdminMapel(false);
+    }
+
+    function selectAdminMapelPengampuStatus(statusCode) {
+        if (typeof appState === 'undefined') return;
+        appState.adminSelectedMapelPengampuStatus = statusCode;
+        appState.adminMapelPage = 1;
+        updateAdminMapelFilterUI();
+        loadAdminMapel(false);
+    }
+
+    function onAdminMapelSearchChange() {
+        if (typeof appState === 'undefined') return;
+        appState.adminMapelPage = 1;
+        loadAdminMapel(false);
+    }
+
+    function goAdminMapelPage(newPage) {
+        if (typeof appState === 'undefined') return;
+        appState.adminMapelPage = newPage;
+        loadAdminMapel(false);
+    }
+
+    function changeAdminMapelLimit(newLimit) {
+        if (typeof appState === 'undefined') return;
+        appState.adminMapelLimit = newLimit;
+        appState.adminMapelPage = 1;
+        loadAdminMapel(false);
+    }
+
+    function generateRandomMapelToken() {
+        let chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+        let token = '';
+        for (let i = 0; i < 6; i++) {
+            token += chars.charAt(Math.floor(Math.random() * chars.length));
+        }
+        let inp = document.getElementById('inputAdminMapelToken');
+        if (inp) inp.value = token;
+    }
+
+    function loadAdminMapel(forceRefresh = false, silent = false) {
+        if (typeof appState === 'undefined' || typeof api === 'undefined') return;
+        updateAdminMapelFilterUI();
+        let searchInp = document.getElementById('adminMapelSearchInput');
+        let reqObj = {
+            paket: appState.adminSelectedMapelPaket || 'ALL',
+            specificClass: !!appState.adminMapelFilterBySpecificClass,
+            kelas: appState.adminSelectedMapelKelas || 'Kelas 10',
+            pengampuStatus: appState.adminSelectedMapelPengampuStatus || 'ALL',
+            search: searchInp ? searchInp.value.trim() : '',
+            page: appState.adminMapelPage,
+            limit: appState.adminMapelLimit
+        };
+        let cacheKey = 'adminMapel|' + JSON.stringify(reqObj);
+
+        let cacheEntry = !forceRefresh ? getClientCacheEntry(cacheKey, 60000, 900000) : null;
+        if (cacheEntry) {
+            appState.adminMapelList = cacheEntry.data.data || [];
+            appState.adminMapelPagination = cacheEntry.data.pagination || null;
+            if (cacheEntry.data.counts) {
+                document.getElementById('countMapelPengampuAll').innerText = cacheEntry.data.counts.all || 0;
+                document.getElementById('countMapelPengampuUnclaimed').innerText = cacheEntry.data.counts.unclaimed || 0;
+                document.getElementById('countMapelPengampuClaimed').innerText = cacheEntry.data.counts.claimed || 0;
+            }
+            renderAdminMapelTable();
+            if (!cacheEntry.isStale) return;
+        } else if (!silent) {
+            let tbody = document.getElementById('adminMapelTableBody');
+            renderTableSkeletonIfEmptyOrSwitching(tbody, 5, 5, silent, forceRefresh);
+        }
+
+        api.withSuccessHandler(function (response) {
+            let res = JSON.parse(response);
+            if (res.status === 'success') {
+                let payloadData = { data: res.data || [], pagination: res.pagination, counts: res.counts };
+                setClientCache(cacheKey, payloadData);
+                appState.adminMapelList = payloadData.data;
+                appState.adminMapelPagination = payloadData.pagination;
+                if (res.counts) {
+                    document.getElementById('countMapelPengampuAll').innerText = res.counts.all || 0;
+                    document.getElementById('countMapelPengampuUnclaimed').innerText = res.counts.unclaimed || 0;
+                    document.getElementById('countMapelPengampuClaimed').innerText = res.counts.claimed || 0;
+                }
+                renderAdminMapelTable();
+            }
+        }).getDaftarMapel(JSON.stringify(reqObj));
+    }
+
+    function renderAdminMapelTable() {
+        if (typeof appState === 'undefined') return;
+        let tbody = document.getElementById('adminMapelTableBody');
+        if (!tbody) return;
+        let filtered = appState.adminMapelList || [];
+        renderPaginationBar('adminMapelPaginationBar', appState.adminMapelPagination, 'goAdminMapelPage', 'changeAdminMapelLimit');
+
+        if (filtered.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="5" class="px-6 py-8 text-center text-slate-400 text-xs">Tidak ada mata pelajaran yang sesuai filter ini. Silakan tambah mapel baru di form atas.</td></tr>';
+            return;
+        }
+
+        let html = '';
+        filtered.forEach(function (m) {
+            let belumDiampu = (!m.Nama_Guru || m.Nama_Guru === 'Belum Diampu' || m.Nama_Guru === '-');
+            let paketLbl = getPaketLabelByKelas(m.Tingkat_Kelas);
+            let jumlahSoal = parseInt(m.Jumlah_Soal || 0, 10) || 0;
+            let isAcakAktif = String(m.Acak_Soal || 'Nonaktif').trim().toLowerCase() === 'aktif';
+            let nextAcakVal = isAcakAktif ? 'Nonaktif' : 'Aktif';
+
+            let guruBadge = belumDiampu
+                ? '<span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-50 text-amber-700 border border-amber-200"><i class="fas fa-hourglass-half mr-1.5 text-[10px]"></i>Belum Diampu</span>'
+                : '<span class="font-bold text-slate-800"><i class="fas fa-user-check text-emerald-500 mr-1.5"></i>' + escapeHtml(m.Nama_Guru) + '</span>';
+
+            let soalBadge = jumlahSoal > 0
+                ? '<span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200"><i class="fas fa-file-alt mr-1.5 text-[10px] text-emerald-600"></i>' + jumlahSoal + ' Soal Tersimpan</span>'
+                : '<span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-100 text-slate-600 border border-slate-200/80"><i class="far fa-file-alt mr-1.5 text-[10px] text-slate-500"></i>0 Soal Tersimpan</span>';
+
+            let acakBadgeBtn = isAcakAktif
+                ? '<button type="button" onclick="toggleAdminAcakSoalMapel(\'' + escapeJsAttr(m.ID_Mapel) + '\', \'' + nextAcakVal + '\', this)" title="Klik untuk nonaktifkan Acak Soal" class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-sky-50 text-sky-700 border border-sky-200 hover:bg-sky-100 transition-colors cursor-pointer"><i class="fas fa-random mr-1.5 text-[10px]"></i>Acak Soal: Aktif</button>'
+                : '<button type="button" onclick="toggleAdminAcakSoalMapel(\'' + escapeJsAttr(m.ID_Mapel) + '\', \'' + nextAcakVal + '\', this)" title="Klik untuk aktifkan Acak Soal" class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-100 text-slate-600 border border-slate-200/80 hover:bg-slate-200 transition-colors cursor-pointer"><i class="fas fa-sort-numeric-down mr-1.5 text-[10px]"></i>Acak Soal: Nonaktif</button>';
+
+            html += '<tr class="hover:bg-slate-50/70 transition-colors">';
+            html += '<td class="px-6 py-3.5">';
+            html += '<div class="font-extrabold text-slate-800 uppercase tracking-tight">' + escapeHtml(m.Nama_Mapel) + '</div>';
+            html += '<div class="flex flex-wrap items-center gap-1.5 mt-1.5">';
+            html += '<span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[#EBF6F6] text-[#3B9A9C]">' + escapeHtml(paketLbl) + '</span>';
+            html += soalBadge;
+            html += acakBadgeBtn;
+            html += '</div>';
+            html += '<div class="text-[11px] font-mono text-slate-400 mt-1.5">' + escapeHtml(m.ID_Mapel || '-') + ' • ' + escapeHtml(m.Tingkat_Kelas) + ' • KKM ' + escapeHtml(m.KKM || String(DEFAULT_KKM_STANDAR)) + '</div>';
+            html += '</td>';
+            html += '<td class="px-6 py-3.5 text-xs">' + guruBadge + '</td>';
+            html += '<td class="px-6 py-3.5"><span class="bg-[#EBF6F6] text-[#3B9A9C] font-mono font-extrabold text-xs px-3 py-1 rounded-lg tracking-wider">' + escapeHtml(m.Token_Mapel) + '</span></td>';
+            html += '<td class="px-6 py-3.5"><span class="bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-bold px-2.5 py-0.5 rounded-full">' + escapeHtml(m.Status_Mapel || 'Ready') + '</span></td>';
+            html += '<td class="px-6 py-3.5 text-right space-x-2">';
+            if (!belumDiampu) {
+                html += '<button type="button" onclick="konfirmasiResetPengampuMapelAdmin(\'' + escapeJsAttr(m.ID_Mapel) + '\', \'' + escapeJsAttr(m.Nama_Mapel) + '\', \'' + escapeJsAttr(m.Tingkat_Kelas) + '\')" class="text-xs font-bold text-amber-600 hover:underline">Reset Pengampu</button>';
+            }
+            html += '<button type="button" onclick="konfirmasiHapusMapelAdmin(\'' + escapeJsAttr(m.ID_Mapel) + '\', \'' + escapeJsAttr(m.Nama_Mapel) + '\', \'' + escapeJsAttr(m.Tingkat_Kelas) + '\')" class="text-xs font-bold text-rose-500 hover:underline">Hapus</button>';
+            html += '</td></tr>';
+        });
+        tbody.innerHTML = html;
+    }
+
+    function toggleAdminAcakSoalMapel(idMapel, nextStatus, triggerBtn) {
+        if (typeof appState === 'undefined' || typeof api === 'undefined') return;
+        let cleanId = String(idMapel || '').trim();
+        let cleanStatus = (String(nextStatus || '').trim().toLowerCase() === 'aktif') ? 'Aktif' : 'Nonaktif';
+        if (!cleanId) return;
+
+        let origHtml = triggerBtn ? triggerBtn.innerHTML : '';
+        if (triggerBtn) {
+            triggerBtn.disabled = true;
+            triggerBtn.innerHTML = '<i class="fas fa-spinner fa-spin mr-1.5 text-[10px]"></i>Menyimpan...';
+        }
+
+        let payload = {
+            idMapel: cleanId,
+            acakSoal: cleanStatus,
+            role: 'admin'
+        };
+
+        api.withSuccessHandler(function (response) {
+            if (triggerBtn) {
+                triggerBtn.disabled = false;
+                triggerBtn.innerHTML = origHtml;
+            }
+            let res = JSON.parse(response);
+            if (res.status === 'success') {
+                let updatedVal = (res.data && res.data.Acak_Soal) ? res.data.Acak_Soal : cleanStatus;
+                let item = (appState.adminMapelList || []).find(function (m) { return m.ID_Mapel === cleanId; });
+                if (item) item.Acak_Soal = updatedVal;
+                let masterItem = (appState.adminAllMasterMapel || []).find(function (m) { return m.ID_Mapel === cleanId; });
+                if (masterItem) masterItem.Acak_Soal = updatedVal;
+
+                renderAdminMapelTable();
+                invalidateClientCache('adminMapel|');
+                invalidateClientCache('adminMasterMapelAll');
+                invalidateClientCache('guruMaster|');
+                invalidateClientCache('siswaMapelKelas|');
+                invalidateClientCache('siswaUjian|');
+                showAlert('Acak Soal Diperbarui', res.message, false);
+            } else {
+                showAlert('Gagal Memperbarui', res.message || 'Gagal mengubah pengaturan Acak Soal.', true);
+            }
+        }).withFailureHandler(function (err) {
+            if (triggerBtn) {
+                triggerBtn.disabled = false;
+                triggerBtn.innerHTML = origHtml;
+            }
+            showAlert('Error Sistem', (err && err.message) ? err.message : String(err), true);
+        }).updateAcakSoalMapel(JSON.stringify(payload));
+    }
+
+    function submitFormMapelAdmin() {
+        if (typeof appState === 'undefined' || typeof api === 'undefined') return;
+        let namaMapel = document.getElementById('inputAdminMapelNama').value.trim();
+        let tokenMapel = document.getElementById('inputAdminMapelToken').value.trim().toUpperCase();
+        let kkmVal = document.getElementById('inputAdminMapelKKM').value.trim() || String(DEFAULT_KKM_STANDAR);
+        let acakEl = document.getElementById('inputAdminMapelAcakSoal');
+        let acakSoalVal = acakEl ? (acakEl.value || 'Nonaktif') : 'Nonaktif';
+        let tingkatKelas = appState.adminSelectedMapelKelas || 'Kelas 10';
+
+        if (!namaMapel || !tokenMapel) {
+            return showAlert('Form Belum Lengkap', 'Nama Mapel dan Token Mapel wajib diisi!', true);
+        }
+
+        let btn = document.getElementById('btnSimpanMapelAdmin');
+        let origText = btn.innerText;
+        btn.innerHTML = '<i class="fas fa-spinner fa-spin mr-1.5"></i>Menyimpan...';
+        btn.disabled = true;
+
+        let payload = {
+            Nama_Mapel: namaMapel,
+            Tingkat_Kelas: tingkatKelas,
+            Token_Mapel: tokenMapel,
+            KKM: kkmVal,
+            Status_Mapel: 'Ready',
+            Acak_Soal: acakSoalVal
+        };
+
+        api.withSuccessHandler(function (response) {
+            btn.innerText = origText; btn.disabled = false;
+            let res = JSON.parse(response);
+            if (res.status === 'success') {
+                document.getElementById('inputAdminMapelNama').value = '';
+                if (acakEl) acakEl.value = 'Nonaktif';
+                generateRandomMapelToken();
+                if (res.data) {
+                    appState.adminMapelList.unshift(res.data);
+                    appState.adminAllMasterMapel.push(res.data);
+                    if (appState.adminMapelPagination) {
+                        appState.adminMapelPagination.totalItems = (appState.adminMapelPagination.totalItems || 0) + 1;
+                    }
+                    renderAdminMapelTable();
+                }
+                invalidateClientCache('adminMapel|');
+                invalidateClientCache('adminMasterMapelAll');
+                invalidateClientCache('adminSummary|');
+                invalidateClientCache('guruMaster|');
+                invalidateClientCache('siswaMapelKelas|');
+                showAlert('Mapel Tersimpan', res.message, false);
+            } else {
+                showAlert('Gagal Menyimpan', res.message, true);
+            }
+        }).withFailureHandler(function (err) {
+            btn.innerText = origText; btn.disabled = false;
+            showAlert('Error Sistem', (err && err.message) ? err.message : String(err), true);
+        }).simpanMapelAdmin(JSON.stringify(payload));
+    }
+
+    function konfirmasiResetPengampuMapelAdmin(idMapel, namaMapel, kelas) {
+        if (typeof appState === 'undefined' || typeof api === 'undefined') return;
+        document.getElementById('confirmAdminTitle').innerText = 'Reset Guru Pengampu?';
+        document.getElementById('confirmAdminMessage').innerText = 'Reset status pengampu mata pelajaran "' + namaMapel + '" (' + kelas + ') menjadi Belum Diampu?';
+        appState.adminConfirmCallback = function () {
+            api.withSuccessHandler(function (response) {
+                let res = JSON.parse(response);
+                if (res.status === 'success') {
+                    let item = (appState.adminMapelList || []).find(m => m.ID_Mapel === idMapel);
+                    if (item) {
+                        item.ID_Guru = '-';
+                        item.Nama_Guru = 'Belum Diampu';
+                    }
+                    renderAdminMapelTable();
+                    invalidateClientCache('adminMapel|');
+                    invalidateClientCache('guruMaster|');
+                    showAlert('Direset', res.message, false);
+                } else {
+                    showAlert('Gagal', res.message, true);
+                }
+            }).resetPengampuMapelAdmin(idMapel);
+        };
+        document.getElementById('modalConfirmAdmin').classList.remove('hide');
+    }
+
+    function konfirmasiHapusMapelAdmin(idMapel, namaMapel, kelas) {
+        if (typeof appState === 'undefined' || typeof api === 'undefined') return;
+        document.getElementById('confirmAdminTitle').innerText = 'Hapus Mata Pelajaran?';
+        document.getElementById('confirmAdminMessage').innerText = 'Hapus mata pelajaran "' + namaMapel + '" (' + kelas + ') dari daftar?';
+        appState.adminConfirmCallback = function () {
+            api.withSuccessHandler(function (response) {
+                let res = JSON.parse(response);
+                if (res.status === 'success') {
+                    appState.adminMapelList = (appState.adminMapelList || []).filter(m => m.ID_Mapel !== idMapel);
+                    appState.adminAllMasterMapel = (appState.adminAllMasterMapel || []).filter(m => m.ID_Mapel !== idMapel);
+                    if (appState.adminMapelPagination && appState.adminMapelPagination.totalItems > 0) {
+                        appState.adminMapelPagination.totalItems--;
+                    }
+                    renderAdminMapelTable();
+                    invalidateClientCache('adminMapel|');
+                    invalidateClientCache('adminSummary|');
+                    invalidateClientCache('guruMaster|');
+                    invalidateClientCache('siswaMapelKelas|');
+                    showAlert('Terhapus', res.message, false);
+                } else {
+                    showAlert('Gagal', res.message, true);
+                }
+            }).hapusMapelAdmin(idMapel);
+        };
+        document.getElementById('modalConfirmAdmin').classList.remove('hide');
+    }
+
+    // ==========================================
+    // 4. KONTROL UJIAN & BANK SOAL ADMIN
+    // ==========================================
+    function setAdminExamSubTab(subTab, skipHistoryRecord = false) {
+        if (typeof appState === 'undefined') return;
+        appState.adminExamSubTab = subTab;
+        document.getElementById('adminExamSubTabUjian').className = (subTab === 'ujian')
+            ? 'px-4 py-2 rounded-lg text-xs font-bold bg-[#3B9A9C] text-white shadow-sm transition-all'
+            : 'px-4 py-2 rounded-lg text-xs font-bold text-slate-600 hover:text-slate-800 transition-all';
+        document.getElementById('adminExamSubTabSoal').className = (subTab === 'soal')
+            ? 'px-4 py-2 rounded-lg text-xs font-bold bg-[#3B9A9C] text-white shadow-sm transition-all'
+            : 'px-4 py-2 rounded-lg text-xs font-bold text-slate-600 hover:text-slate-800 transition-all';
+
+        document.getElementById('adminSubCardUjian').classList.toggle('hide', subTab !== 'ujian');
+        document.getElementById('adminSubCardSoal').classList.toggle('hide', subTab !== 'soal');
+
+        if (subTab === 'ujian') {
+            loadAdminUjian(false);
+            startAdminScheduleTicker();
+        } else {
+            stopAdminScheduleTicker();
+        }
+        if (subTab === 'soal') loadAdminSoal(false);
+        if (!skipHistoryRecord && typeof resetViewportScrollTop === 'function') {
+            resetViewportScrollTop();
+        }
+        if (!skipHistoryRecord && typeof recordAppNavSnapshot === 'function' && appState.adminActiveMenu === 'exams') {
+            recordAppNavSnapshot({
+                view: 'view-admin',
+                menu: 'exams',
+                examSubTab: subTab
+            }, 'replace');
+        }
+    }
+
+    function onAdminUjianSearchChange() {
+        if (typeof appState === 'undefined') return;
+        appState.adminUjianPage = 1;
+        loadAdminUjian(false);
+    }
+
+    function goAdminUjianPage(newPage) {
+        if (typeof appState === 'undefined') return;
+        appState.adminUjianPage = newPage;
+        loadAdminUjian(false);
+    }
+
+    function changeAdminUjianLimit(newLimit) {
+        if (typeof appState === 'undefined') return;
+        appState.adminUjianLimit = newLimit;
+        appState.adminUjianPage = 1;
+        loadAdminUjian(false);
+    }
+
+    function loadAdminUjian(forceRefresh = false, silent = false) {
+        if (typeof appState === 'undefined' || typeof api === 'undefined') return;
+        let searchInp = document.getElementById('adminUjianSearchInput');
+        let reqObj = {
+            search: searchInp ? searchInp.value.trim() : '',
+            page: appState.adminUjianPage,
+            limit: appState.adminUjianLimit
+        };
+        let cacheKey = 'adminUjian|' + JSON.stringify(reqObj);
+
+        let cacheEntry = !forceRefresh ? getClientCacheEntry(cacheKey, 60000, 900000) : null;
+        if (cacheEntry) {
+            appState.guruRawData = cacheEntry.data.data || [];
+            appState.adminUjianPagination = cacheEntry.data.pagination || null;
+            renderAdminUjianRows();
+            if (!cacheEntry.isStale) return;
+        } else if (!silent) {
+            let tbody = document.getElementById('adminUjianTableBody');
+            renderTableSkeletonIfEmptyOrSwitching(tbody, 6, 5, silent, forceRefresh);
+        }
+
+        api.withSuccessHandler(function (response) {
+            let res = JSON.parse(response);
+            if (res.status === 'success') {
+                if (res.serverTimeWib) syncServerTimeWib(res.serverTimeWib);
+                let payloadData = { data: res.data || [], pagination: res.pagination };
+                setClientCache(cacheKey, payloadData);
+                appState.guruRawData = payloadData.data;
+                appState.adminUjianPagination = payloadData.pagination;
+                renderAdminUjianRows();
+            }
+        }).getSemuaUjian(JSON.stringify(reqObj));
+    }
+
+    function normalizeDateInputValueFrontend(rawVal) {
+        let s = String(rawVal || '').trim();
+        if (!s || s === '-') return '';
+        if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+        let slashM = s.match(/^(\d{2})[\/\-](\d{2})[\/\-](\d{4})$/);
+        if (slashM) return slashM[3] + '-' + slashM[2] + '-' + slashM[1];
+        return s;
+    }
+
+    function normalizeTimeInputValueFrontend(rawVal, fallbackVal) {
+        let s = String(rawVal || '').trim().replace('.', ':');
+        let m = s.match(/^(\d{1,2}):(\d{2})/);
+        if (!m) return fallbackVal || '08:00';
+        return ('0' + m[1]).slice(-2) + ':' + m[2];
+    }
+
+    function startAdminScheduleTicker() {
+        stopAdminScheduleTicker();
+        if (typeof appState === 'undefined') return;
+        appState.adminScheduleTickerInterval = setInterval(function () {
+            if (!appState.currentUser || appState.currentUser.role !== 'admin') return;
+            if (appState.adminActiveMenu !== 'exams' || appState.adminExamSubTab !== 'ujian') return;
+            if (appState.adminQuickEditExamId) return;
+            let viewAdminEl = document.getElementById('view-admin');
+            if (!viewAdminEl || viewAdminEl.classList.contains('hide')) return;
+            renderAdminUjianRows();
+        }, 5000);
+    }
+
+    function stopAdminScheduleTicker() {
+        if (typeof appState !== 'undefined' && appState.adminScheduleTickerInterval) {
+            clearInterval(appState.adminScheduleTickerInterval);
+            appState.adminScheduleTickerInterval = null;
+        }
+    }
+
+    function bukaQuickEditWaktuUjian(idUjian) {
+        if (typeof appState === 'undefined') return;
+        appState.adminQuickEditExamId = (appState.adminQuickEditExamId === idUjian) ? '' : idUjian;
+        renderAdminUjianRows();
+    }
+
+    function batalQuickEditWaktuUjian() {
+        if (typeof appState === 'undefined') return;
+        appState.adminQuickEditExamId = '';
+        renderAdminUjianRows();
+    }
+
+    function onQuickEditTanggalChange() {
+        let tglInp = document.getElementById('inputQuickEditTanggalUjian');
+        let badgeEl = document.getElementById('quickEditHariBadge');
+        if (!tglInp || !badgeEl) return;
+        let indoDay = getIndonesianDayNameFrontend((tglInp.value || '').trim());
+        badgeEl.innerText = indoDay || 'Otomatis';
+    }
+
+    function syncQuickEditDurasi() {
+        let jmEl = document.getElementById('inputQuickEditJamMulai');
+        let jsEl = document.getElementById('inputQuickEditJamSelesai');
+        let durEl = document.getElementById('inputQuickEditDurasi');
+        if (!jmEl || !jsEl || !durEl) return;
+        let pStart = (jmEl.value || '').trim().split(':');
+        let pEnd = (jsEl.value || '').trim().split(':');
+        if (pStart.length === 2 && pEnd.length === 2) {
+            let sMin = (parseInt(pStart[0], 10) * 60) + parseInt(pStart[1], 10);
+            let eMin = (parseInt(pEnd[0], 10) * 60) + parseInt(pEnd[1], 10);
+            let diff = eMin - sMin;
+            if (diff >= 5) durEl.value = String(diff);
+        }
+    }
+
+    function simpanQuickWaktuUjian(idUjian) {
+        if (typeof appState === 'undefined' || typeof api === 'undefined') return;
+        let tglInp = document.getElementById('inputQuickEditTanggalUjian');
+        let jmInp = document.getElementById('inputQuickEditJamMulai');
+        let jsInp = document.getElementById('inputQuickEditJamSelesai');
+        let durInp = document.getElementById('inputQuickEditDurasi');
+        let btn = document.getElementById('btnSimpanQuickWaktuUjian');
+
+        let tglVal = tglInp ? tglInp.value.trim() : '';
+        let jmVal = jmInp ? jmInp.value.trim() : '';
+        let jsVal = jsInp ? jsInp.value.trim() : '';
+        let durVal = durInp ? durInp.value.trim() : '';
+
+        if (!tglVal || !jmVal || !jsVal) {
+            return showAlert('Jadwal Belum Lengkap', 'Tanggal, Jam Mulai, dan Jam Selesai wajib diisi!', true);
+        }
+        let pStart = jmVal.split(':');
+        let pEnd = jsVal.split(':');
+        if (pStart.length === 2 && pEnd.length === 2) {
+            let sMin = (parseInt(pStart[0], 10) * 60) + parseInt(pStart[1], 10);
+            let eMin = (parseInt(pEnd[0], 10) * 60) + parseInt(pEnd[1], 10);
+            if (eMin <= sMin) {
+                return showAlert('Jam Tidak Valid', 'Jam Selesai harus lebih besar dari Jam Mulai!', true);
+            }
+        }
+
+        let origHtml = btn ? btn.innerHTML : 'Simpan';
+        if (btn) {
+            btn.innerHTML = '<i class="fas fa-spinner fa-spin mr-1"></i>Menyimpan';
+            btn.disabled = true;
+        }
+
+        let payload = {
+            ID_Ujian: idUjian,
+            Tanggal_Ujian: tglVal,
+            Jam_Mulai: jmVal,
+            Jam_Selesai: jsVal,
+            Durasi_Menit: durVal
+        };
+
+        api.withSuccessHandler(function (response) {
+            if (btn) { btn.innerHTML = origHtml; btn.disabled = false; }
+            let res = JSON.parse(response);
+            if (res.status === 'success') {
+                appState.adminQuickEditExamId = '';
+                if (res.serverTimeWib) syncServerTimeWib(res.serverTimeWib);
+                if (res.data) {
+                    let idx = (appState.guruRawData || []).findIndex(function (x) { return x.ID_Ujian === res.data.ID_Ujian; });
+                    if (idx > -1) appState.guruRawData[idx] = res.data;
+                    syncAllExistingUjianCacheAfterChange([res.data], '');
+                }
+                invalidateClientCache('adminUjian|');
+                invalidateClientCache('guruUjian|');
+                invalidateClientCache('adminSummary|');
+                invalidateClientCache('siswaUjian|');
+                invalidateClientCache('adminAllUjianForCheck');
+                renderAdminUjianRows();
+                showAlert('Jadwal Diperbarui', res.message, false);
+            } else {
+                showAlert('Gagal', res.message, true);
+            }
+        }).withFailureHandler(function (err) {
+            if (btn) { btn.innerHTML = origHtml; btn.disabled = false; }
+            showAlert('Gagal Memperbarui Waktu', (err && err.message) ? err.message : 'Terjadi kesalahan koneksi ke server.', true);
+        }).updateWaktuUjianRealtime(JSON.stringify(payload));
+    }
+
+    function renderAdminUjianRows() {
+        if (typeof appState === 'undefined') return;
+        let tbody = document.getElementById('adminUjianTableBody');
+        if (!tbody) return;
+        let list = appState.guruRawData || [];
+        let totalCount = appState.adminUjianPagination ? appState.adminUjianPagination.totalItems : list.length;
+        document.getElementById('adminTotalUjianPill').innerText = totalCount + ' Ujian';
+        renderPaginationBar('adminUjianPaginationBar', appState.adminUjianPagination, 'goAdminUjianPage', 'changeAdminUjianLimit');
+
+        if (list.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="6" class="px-6 py-8 text-center text-slate-400 text-xs">Belum ada data jadwal ujian.</td></tr>';
+            return;
+        }
+
+        let html = '';
+        list.forEach(function (u) {
+            let isAktif = u.Status_Aktif === 'Aktif';
+            let schedInfo = evaluateJadwalUjianStatusFrontend(u);
+            let statusBadge = isAktif
+                ? '<span class="bg-emerald-100 text-emerald-700 px-2.5 py-0.5 rounded-full text-xs font-bold">Aktif</span>'
+                : '<span class="bg-slate-100 text-slate-600 px-2.5 py-0.5 rounded-full text-xs font-bold">Nonaktif</span>';
+
+            let schedTimeBadge = '';
+            if (isAktif && schedInfo.code === 'BELUM_DIMULAI') {
+                schedTimeBadge = '<div class="mt-1"><span class="bg-amber-50 text-amber-700 border border-amber-200 px-2 py-0.5 rounded-full text-[10px] font-bold"><i class="fas fa-hourglass-start mr-1"></i>Belum Dimulai</span></div>';
+            } else if (isAktif && schedInfo.code === 'SEDANG_BERLANGSUNG') {
+                schedTimeBadge = '<div class="mt-1"><span class="bg-sky-50 text-sky-700 border border-sky-200 px-2 py-0.5 rounded-full text-[10px] font-bold"><i class="fas fa-play-circle mr-1"></i>Sedang Berlangsung</span></div>';
+            } else if (isAktif && schedInfo.code === 'JADWAL_BERAKHIR') {
+                schedTimeBadge = '<div class="mt-1"><span class="bg-rose-50 text-rose-600 border border-rose-200 px-2 py-0.5 rounded-full text-[10px] font-bold"><i class="fas fa-lock mr-1"></i>Jadwal Berakhir</span></div>';
+            }
+
+            let jadwalText = formatJadwalUjianDisplay(u);
+            let isQuickEditing = (appState.adminQuickEditExamId === u.ID_Ujian);
+            let jadwalBadgeHtml = '';
+
+            if (isQuickEditing) {
+                let qTgl = normalizeDateInputValueFrontend(u.Tanggal_Ujian) || new Date().toISOString().slice(0, 10);
+                let qStart = '08:00';
+                let qEnd = '09:00';
+                if (u.Waktu_Ujian && u.Waktu_Ujian !== '-') {
+                    let wP = u.Waktu_Ujian.split('-');
+                    if (wP[0]) qStart = normalizeTimeInputValueFrontend(wP[0], '08:00');
+                    if (wP[1]) qEnd = normalizeTimeInputValueFrontend(wP[1], '09:00');
+                }
+                let qDay = getIndonesianDayNameFrontend(qTgl) || (u.Hari_Ujian && u.Hari_Ujian !== '-' ? u.Hari_Ujian : 'Otomatis');
+                jadwalBadgeHtml =
+                    '<div class="mt-2 p-2.5 rounded-xl bg-[#EBF6F6]/70 border border-[#3B9A9C]/30 space-y-2 max-w-sm">' +
+                    '<div class="flex flex-wrap items-center gap-1.5">' +
+                    '<input type="date" id="inputQuickEditTanggalUjian" value="' + escapeHtml(qTgl) + '" onchange="onQuickEditTanggalChange()" class="border border-slate-300 bg-white rounded-lg px-2 py-1 text-[11px] font-bold text-slate-700 outline-none focus:border-[#3B9A9C]">' +
+                    '<span id="quickEditHariBadge" class="text-[10px] font-extrabold text-[#3B9A9C] bg-white border border-[#3B9A9C]/25 px-2 py-0.5 rounded-full">' + escapeHtml(qDay) + '</span>' +
+                    '</div>' +
+                    '<div class="flex flex-wrap items-center gap-1.5">' +
+                    '<input type="time" id="inputQuickEditJamMulai" value="' + escapeHtml(qStart) + '" onchange="syncQuickEditDurasi()" class="border border-slate-300 bg-white rounded-lg px-2 py-1 text-[11px] font-bold text-slate-700 outline-none focus:border-[#3B9A9C]">' +
+                    '<span class="text-[11px] font-bold text-slate-400">-</span>' +
+                    '<input type="time" id="inputQuickEditJamSelesai" value="' + escapeHtml(qEnd) + '" onchange="syncQuickEditDurasi()" class="border border-slate-300 bg-white rounded-lg px-2 py-1 text-[11px] font-bold text-slate-700 outline-none focus:border-[#3B9A9C]">' +
+                    '<div class="flex items-center space-x-1">' +
+                    '<input type="number" id="inputQuickEditDurasi" value="' + escapeHtml(u.Durasi_Menit || '60') + '" min="5" class="w-14 border border-slate-300 bg-white rounded-lg px-1.5 py-1 text-[11px] font-bold text-center text-slate-700 outline-none focus:border-[#3B9A9C]">' +
+                    '<span class="text-[10px] text-slate-500 font-semibold">m</span>' +
+                    '</div>' +
+                    '</div>' +
+                    '<div class="flex items-center space-x-1.5">' +
+                    '<button type="button" id="btnSimpanQuickWaktuUjian" onclick="simpanQuickWaktuUjian(\'' + escapeJsAttr(u.ID_Ujian) + '\')" class="px-2.5 py-1 rounded-lg bg-[#3B9A9C] hover:bg-[#2E7D7F] text-white text-[10px] font-bold transition-colors"><i class="fas fa-check mr-1"></i>Simpan</button>' +
+                    '<button type="button" onclick="batalQuickEditWaktuUjian()" class="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-600 hover:bg-slate-100 text-[10px] font-bold transition-colors">Batal</button>' +
+                    '</div>' +
+                    '</div>';
+            } else {
+                jadwalBadgeHtml =
+                    '<div class="mt-1 flex flex-wrap items-center gap-1.5">' +
+                    (jadwalText
+                        ? '<span class="text-[11px] font-semibold text-slate-600 inline-flex items-center"><i class="far fa-calendar-alt text-[#3B9A9C] mr-1.5"></i>' + escapeHtml(jadwalText) + '</span>'
+                        : '<span class="text-[11px] text-slate-400">Jadwal fleksibel</span>') +
+                    '<button type="button" onclick="bukaQuickEditWaktuUjian(\'' + escapeJsAttr(u.ID_Ujian) + '\')" title="Edit Cepat Tanggal & Waktu (Real-time)" class="inline-flex items-center px-1.5 py-0.5 rounded-md bg-slate-100 hover:bg-[#EBF6F6] text-slate-500 hover:text-[#3B9A9C] text-[10px] font-bold transition-colors"><i class="fas fa-clock mr-1"></i>Ubah Waktu</button>' +
+                    '</div>';
+            }
+
+            html += '<tr class="hover:bg-slate-50/70">';
+            html += '<td class="px-6 py-3.5 font-mono text-xs font-bold text-[#3B9A9C]">' + escapeHtml(u.ID_Ujian) + '</td>';
+            html += '<td class="px-6 py-3.5"><div class="font-bold text-slate-800">' + escapeHtml(u.Nama_Ujian) + '</div><div class="text-xs text-[#3B9A9C] font-semibold">' + escapeHtml(u.Mata_Pelajaran) + '</div>' + jadwalBadgeHtml + '</td>';
+            html += '<td class="px-6 py-3.5 text-xs"><span class="bg-[#EBF6F6] text-[#3B9A9C] px-2.5 py-1 rounded-full font-bold">' + escapeHtml(u.Tingkat_Kelas || 'Semua Kelas') + '</span></td>';
+            html += '<td class="px-6 py-3.5"><span class="bg-slate-800 text-white font-mono text-xs font-bold px-2.5 py-1 rounded-lg">' + escapeHtml(u.Kode_Token) + '</span> <span class="text-xs text-slate-500 ml-1">' + escapeHtml(u.Durasi_Menit) + 'm</span></td>';
+            html += '<td class="px-6 py-3.5">' + statusBadge + schedTimeBadge + '</td>';
+            html += '<td class="px-6 py-3.5 text-center space-x-1.5 whitespace-nowrap">';
+            html += '<button type="button" onclick="bukaQuickEditWaktuUjian(\'' + escapeJsAttr(u.ID_Ujian) + '\')" title="Ubah Tanggal & Waktu" class="px-2.5 py-1.5 rounded-lg bg-amber-50 text-amber-600 hover:bg-amber-500 hover:text-white text-xs font-bold"><i class="fas fa-clock"></i></button>';
+            html += '<button type="button" onclick="editUjianById(\'' + escapeJsAttr(u.ID_Ujian) + '\')" title="Edit Lengkap" class="px-2.5 py-1.5 rounded-lg bg-[#EBF6F6] text-[#3B9A9C] hover:bg-[#3B9A9C] hover:text-white text-xs font-bold"><i class="fas fa-edit"></i></button>';
+            html += '<button type="button" onclick="konfirmasiHapusUjianAdmin(\'' + escapeJsAttr(u.ID_Ujian) + '\', \'' + escapeJsAttr(u.Nama_Ujian) + '\')" title="Hapus" class="px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-600 hover:text-white text-xs font-bold"><i class="fas fa-trash"></i></button>';
+            html += '</td></tr>';
+        });
+        tbody.innerHTML = html;
+    }
+
+    function konfirmasiHapusUjianAdmin(idUjian, namaUjian) {
+        if (typeof appState === 'undefined' || typeof api === 'undefined') return;
+        document.getElementById('confirmAdminTitle').innerText = 'Hapus Jadwal Ujian?';
+        document.getElementById('confirmAdminMessage').innerText = 'Hapus jadwal ujian "' + namaUjian + '" (' + idUjian + ')?';
+        appState.adminConfirmCallback = function () {
+            api.withSuccessHandler(function (response) {
+                let res = JSON.parse(response);
+                if (res.status === 'success') {
+                    appState.guruRawData = (appState.guruRawData || []).filter(u => u.ID_Ujian !== idUjian);
+                    syncAllExistingUjianCacheAfterChange(null, idUjian);
+                    if (appState.adminUjianPagination && appState.adminUjianPagination.totalItems > 0) {
+                        appState.adminUjianPagination.totalItems--;
+                    }
+                    renderAdminUjianRows();
+                    invalidateClientCache('adminUjian|');
+                    invalidateClientCache('guruUjian|');
+                    invalidateClientCache('adminSummary|');
+                    invalidateClientCache('siswaUjian|');
+                    invalidateClientCache('adminAllUjianForCheck');
+                    showAlert('Terhapus', res.message, false);
+                } else {
+                    showAlert('Gagal', res.message, true);
+                }
+            }).hapusDataUjian(idUjian);
+        };
+        document.getElementById('modalConfirmAdmin').classList.remove('hide');
+    }
+
+    function updateAdminSoalGroupUI() {
+        if (typeof appState === 'undefined') return;
+        let paketCode = appState.adminSelectedSoalPaket || 'ALL';
+        let paketMeta = getPaketMetadataByCode(paketCode);
+
+        if (appState.adminSelectedSoalKelas !== 'ALL' && paketMeta.kelasList.indexOf(appState.adminSelectedSoalKelas) === -1) {
+            appState.adminSelectedSoalKelas = 'ALL';
+        }
+
+        let activeKelas = appState.adminSelectedSoalKelas || 'ALL';
+
+        document.querySelectorAll('.admin-soal-paket-btn').forEach(function (btn) {
+            let pVal = btn.getAttribute('data-soal-paket');
+            btn.className = (pVal === paketCode)
+                ? 'admin-soal-paket-btn px-3 py-1.5 rounded-xl text-xs font-bold bg-[#3B9A9C] text-white shadow-sm transition-all'
+                : 'admin-soal-paket-btn px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-100 text-slate-600 hover:bg-slate-200 transition-all';
+        });
+
+        document.querySelectorAll('.admin-soal-kelas-btn').forEach(function (btn) {
+            let kVal = btn.getAttribute('data-soal-kelas');
+            let visible = (kVal === 'ALL') || (paketMeta.kelasList.indexOf(kVal) !== -1);
+            btn.className = 'admin-soal-kelas-btn px-3 py-1 rounded-xl text-xs font-bold transition-all ' +
+                (visible ? '' : 'hide ') +
+                (kVal === activeKelas ? 'bg-[#3B9A9C] text-white shadow-sm' : 'bg-slate-100 text-slate-600 hover:bg-slate-200');
+        });
+
+        let mapelSel = document.getElementById('adminSoalMapelFilter');
+        if (mapelSel) {
+            let availList = appState.adminSoalAvailableMapel || [];
+            let currentVal = appState.adminSelectedSoalMapel || '';
+            let optHtml = '<option value="">Semua Mata Pelajaran</option>';
+            let seenNames = {};
+
+            availList.forEach(function (item) {
+                let mName = (item.namaMapel || '').trim();
+                if (!mName) return;
+                let keyLow = mName.toLowerCase();
+                if (activeKelas === 'ALL') {
+                    if (seenNames[keyLow]) return;
+                    seenNames[keyLow] = true;
+                    optHtml += '<option value="' + escapeHtml(mName) + '">' + escapeHtml(mName) + '</option>';
+                } else {
+                    optHtml += '<option value="' + escapeHtml(mName) + '">' + escapeHtml(mName) + ' (' + (item.jumlahSoal || 0) + ' Soal)</option>';
+                }
+            });
+
+            mapelSel.innerHTML = optHtml;
+            if (currentVal) {
+                let exists = Array.from(mapelSel.options).some(function (o) { return o.value.toLowerCase() === currentVal.toLowerCase(); });
+                if (exists) {
+                    mapelSel.value = currentVal;
+                } else {
+                    appState.adminSelectedSoalMapel = '';
+                    mapelSel.value = '';
+                }
+            }
+        }
+
+        let paketLabelMap = { ALL: 'Semua Paket', PAKET_A: 'Paket A', PAKET_B: 'Paket B', PAKET_C: 'Paket C' };
+        let badgeText = (paketLabelMap[paketCode] || 'Semua Paket') +
+            ' • ' + (activeKelas === 'ALL' ? 'Semua Kelas' : activeKelas) +
+            ' • ' + (appState.adminSelectedSoalMapel ? appState.adminSelectedSoalMapel : 'Semua Mapel');
+        let badgeEl = document.getElementById('adminSoalActiveGroupBadge');
+        if (badgeEl) badgeEl.innerText = badgeText;
+    }
+
+    function selectAdminSoalPaket(paketCode) {
+        if (typeof appState === 'undefined') return;
+        appState.adminSelectedSoalPaket = paketCode;
+        appState.adminSelectedSoalKelas = 'ALL';
+        appState.adminSelectedSoalMapel = '';
+        appState.adminSoalPage = 1;
+        updateAdminSoalGroupUI();
+        loadAdminSoal(false);
+    }
+
+    function selectAdminSoalKelas(kelasName) {
+        if (typeof appState === 'undefined') return;
+        appState.adminSelectedSoalKelas = kelasName;
+        appState.adminSelectedSoalMapel = '';
+        appState.adminSoalPage = 1;
+        updateAdminSoalGroupUI();
+        loadAdminSoal(false);
+    }
+
+    function selectAdminSoalMapel(mapelName) {
+        if (typeof appState === 'undefined') return;
+        appState.adminSelectedSoalMapel = mapelName || '';
+        appState.adminSoalPage = 1;
+        updateAdminSoalGroupUI();
+        loadAdminSoal(false);
+    }
+
+    function onAdminSoalFilterChange() {
+        if (typeof appState === 'undefined') return;
+        appState.adminSoalPage = 1;
+        loadAdminSoal(false);
+    }
+
+    function goAdminSoalPage(newPage) {
+        if (typeof appState === 'undefined') return;
+        appState.adminSoalPage = newPage;
+        loadAdminSoal(false);
+    }
+
+    function changeAdminSoalLimit(newLimit) {
+        if (typeof appState === 'undefined') return;
+        appState.adminSoalLimit = newLimit;
+        appState.adminSoalPage = 1;
+        loadAdminSoal(false);
+    }
+
+    function loadAdminSoal(forceRefresh = false, silent = false) {
+        if (typeof appState === 'undefined' || typeof api === 'undefined') return;
+        updateAdminSoalGroupUI();
+        let tipeEl = document.getElementById('adminSoalTipeFilter');
+        let searchEl = document.getElementById('adminSoalSearchInput');
+        let reqObj = {
+            paket: appState.adminSelectedSoalPaket || 'ALL',
+            kelas: appState.adminSelectedSoalKelas || 'ALL',
+            mapel: appState.adminSelectedSoalMapel || '',
+            tipe: tipeEl ? (tipeEl.value || 'ALL') : 'ALL',
+            search: searchEl ? searchEl.value.trim() : '',
+            page: appState.adminSoalPage,
+            limit: appState.adminSoalLimit
+        };
+        let cacheKey = 'adminSoal|' + JSON.stringify(reqObj);
+
+        let cacheEntry = !forceRefresh ? getClientCacheEntry(cacheKey, 60000, 900000) : null;
+        if (cacheEntry) {
+            appState.guruRawSoal = cacheEntry.data.data || [];
+            appState.adminSoalPagination = cacheEntry.data.pagination || null;
+            if (cacheEntry.data.paketCounts) {
+                document.getElementById('countSoalPaketAll').innerText = cacheEntry.data.paketCounts.ALL || 0;
+                document.getElementById('countSoalPaketA').innerText = cacheEntry.data.paketCounts.PAKET_A || 0;
+                document.getElementById('countSoalPaketB').innerText = cacheEntry.data.paketCounts.PAKET_B || 0;
+                document.getElementById('countSoalPaketC').innerText = cacheEntry.data.paketCounts.PAKET_C || 0;
+            }
+            if (cacheEntry.data.availableMapel) {
+                appState.adminSoalAvailableMapel = cacheEntry.data.availableMapel;
+                updateAdminSoalGroupUI();
+            }
+            renderAdminSoalRows();
+            if (!cacheEntry.isStale) return;
+        } else if (!silent) {
+            let tbody = document.getElementById('adminSoalTableBody');
+            renderTableSkeletonIfEmptyOrSwitching(tbody, 5, 5, silent, forceRefresh);
+        }
+
+        api.withSuccessHandler(function (response) {
+            let res = JSON.parse(response);
+            if (res.status === 'success') {
+                let payloadData = {
+                    data: res.data || [],
+                    pagination: res.pagination,
+                    paketCounts: res.paketCounts,
+                    availableMapel: res.availableMapel
+                };
+                setClientCache(cacheKey, payloadData);
+                appState.guruRawSoal = payloadData.data;
+                appState.adminSoalPagination = payloadData.pagination;
+                if (res.paketCounts) {
+                    document.getElementById('countSoalPaketAll').innerText = res.paketCounts.ALL || 0;
+                    document.getElementById('countSoalPaketA').innerText = res.paketCounts.PAKET_A || 0;
+                    document.getElementById('countSoalPaketB').innerText = res.paketCounts.PAKET_B || 0;
+                    document.getElementById('countSoalPaketC').innerText = res.paketCounts.PAKET_C || 0;
+                }
+                if (res.availableMapel) {
+                    appState.adminSoalAvailableMapel = res.availableMapel;
+                    updateAdminSoalGroupUI();
+                }
+                renderAdminSoalRows();
+            }
+        }).getSemuaSoal(JSON.stringify(reqObj));
+    }
+
+    function renderAdminSoalRows() {
+        if (typeof appState === 'undefined') return;
+        let tbody = document.getElementById('adminSoalTableBody');
+        if (!tbody) return;
+        let list = appState.guruRawSoal || [];
+        let totalCount = appState.adminSoalPagination ? appState.adminSoalPagination.totalItems : list.length;
+        document.getElementById('adminTotalSoalPill').innerText = totalCount + ' Soal';
+
+        let btnHapusSemua = document.getElementById('btnHapusSemuaSoalAdmin');
+        if (btnHapusSemua) {
+            btnHapusSemua.classList.toggle('hide', totalCount === 0);
+        }
+
+        renderPaginationBar('adminSoalPaginationBar', appState.adminSoalPagination, 'goAdminSoalPage', 'changeAdminSoalLimit');
+
+        if (list.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="5" class="px-6 py-8 text-center text-slate-400 text-xs">Tidak ada butir soal pada kelompok ini.</td></tr>';
+            return;
+        }
+
+        let html = '';
+        list.forEach(function (s) {
+            let pLbl = s.Paket_Label || getPaketLabelByKelas(s.Tingkat_Kelas);
+            let kLbl = normalizeTingkatKelasFrontend(s.Tingkat_Kelas) || '-';
+            let hasImgBadge = (s.Gambar_URL && String(s.Gambar_URL).trim() !== '')
+                ? ' <span class="inline-flex items-center px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200 text-[10px] font-bold ml-1"><i class="fas fa-image mr-1"></i>Foto</span>'
+                : '';
+            html += '<tr class="hover:bg-slate-50/70">';
+            html += '<td class="px-6 py-3.5 font-mono text-xs font-bold text-[#3B9A9C]">' + escapeHtml(s.ID_Soal) + '</td>';
+            html += '<td class="px-6 py-3.5"><div class="font-bold text-slate-800 text-xs">' + escapeHtml(s.Mata_Pelajaran) + '</div><div class="text-[11px] text-slate-400">' + escapeHtml(pLbl) + ' • ' + escapeHtml(kLbl) + '</div></td>';
+            html += '<td class="px-6 py-3.5"><span class="bg-[#EBF6F6] text-[#3B9A9C] px-2.5 py-0.5 rounded-lg text-xs font-bold">' + escapeHtml(s.Tipe_Soal) + '</span>' + hasImgBadge + '</td>';
+            html += '<td class="px-6 py-3.5 text-slate-600 text-xs max-w-md truncate">' + escapeHtml(s.Pertanyaan) + '</td>';
+            html += '<td class="px-6 py-3.5 text-center whitespace-nowrap"><div class="inline-flex items-center justify-center gap-1.5">';
+            html += '<button type="button" onclick="bukaPreviewSoalAdmin(\'' + escapeJsAttr(s.ID_Soal) + '\')" class="px-2.5 py-1.5 rounded-lg bg-sky-50 text-sky-600 hover:bg-sky-600 hover:text-white text-xs font-bold transition-colors" title="Preview Tampilan Siswa"><i class="fas fa-eye"></i></button>';
+            html += '<button type="button" onclick="editSoalById(\'' + escapeJsAttr(s.ID_Soal) + '\', \'' + escapeJsAttr(s.Mata_Pelajaran || '') + '\', \'' + escapeJsAttr(s.Tingkat_Kelas || '') + '\')" class="px-2.5 py-1.5 rounded-lg bg-[#EBF6F6] text-[#3B9A9C] hover:bg-[#3B9A9C] hover:text-white text-xs font-bold transition-colors" title="Edit Soal"><i class="fas fa-edit"></i></button>';
+            html += '<button type="button" onclick="konfirmasiHapusSoalAdmin(\'' + escapeJsAttr(s.ID_Soal) + '\', \'' + escapeJsAttr(s.Mata_Pelajaran || '') + '\', \'' + escapeJsAttr(s.Tingkat_Kelas || '') + '\')" class="px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-600 hover:text-white text-xs font-bold transition-colors" title="Hapus Soal"><i class="fas fa-trash"></i></button>';
+            html += '</div></td></tr>';
+        });
+        tbody.innerHTML = html;
+    }
+
+    function bukaPreviewSoalAdmin(startIdSoal = '') {
+        if (typeof appState === 'undefined') return;
+        if (typeof openSoalBankPreviewWithFetch !== 'function') return;
+
+        let paketVal = appState.adminSelectedSoalPaket || 'ALL';
+        let kelasVal = appState.adminSelectedSoalKelas || 'ALL';
+        let mapelVal = appState.adminSelectedSoalMapel || '';
+        let tipeEl = document.getElementById('adminSoalTipeFilter');
+        let searchEl = document.getElementById('adminSoalSearchInput');
+        let loadedList = Array.isArray(appState.guruRawSoal) ? appState.guruRawSoal : [];
+        let totalCount = (appState.adminSoalPagination && typeof appState.adminSoalPagination.totalItems === 'number')
+            ? appState.adminSoalPagination.totalItems
+            : loadedList.length;
+
+        let isSingleMapel = !!mapelVal;
+        let badgeEl = document.getElementById('adminSoalActiveGroupBadge');
+        let groupTitle = isSingleMapel
+            ? mapelVal
+            : ((badgeEl && badgeEl.innerText) ? badgeEl.innerText.trim() : 'Bank Soal');
+
+        openSoalBankPreviewWithFetch({
+            returnPortal: 'admin',
+            fixedTitle: isSingleMapel,
+            title: groupTitle,
+            subtitlePrefix: (kelasVal !== 'ALL' ? (kelasVal + ' • ') : '') + 'Mode Preview Admin (',
+            emptyMessage: 'Tidak ada butir soal yang sesuai pada kelompok filter saat ini.',
+            loadedList: loadedList,
+            totalCount: totalCount,
+            startIdSoal: startIdSoal,
+            buttonId: 'btnPreviewSemuaSoalAdmin',
+            cachePrefix: 'adminSoal|PREVIEW|',
+            reqObj: {
+                paket: paketVal,
+                kelas: kelasVal,
+                mapel: mapelVal,
+                tipe: tipeEl ? (tipeEl.value || 'ALL') : 'ALL',
+                search: searchEl ? searchEl.value.trim() : '',
+                page: 1,
+                limit: 200
+            }
+        });
+    }
+
+    function konfirmasiHapusSoalAdmin(idSoal, mapel, kelas) {
+        if (typeof appState === 'undefined' || typeof api === 'undefined') return;
+        document.getElementById('confirmAdminTitle').innerText = 'Hapus Butir Soal?';
+        document.getElementById('confirmAdminMessage').innerText = 'Hapus soal "' + idSoal + '" (' + (mapel || '-') + ' • ' + (kelas || '-') + ') secara permanen dari Bank Soal?';
+        appState.adminConfirmCallback = function () {
+            api.withSuccessHandler(function (response) {
+                let res = JSON.parse(response);
+                if (res.status === 'success') {
+                    appState.guruRawSoal = (appState.guruRawSoal || []).filter(function (s) {
+                        return !(s.ID_Soal === idSoal &&
+                            (s.Mata_Pelajaran || '').toLowerCase() === (mapel || '').toLowerCase() &&
+                            normalizeTingkatKelasFrontend(s.Tingkat_Kelas).toLowerCase() === normalizeTingkatKelasFrontend(kelas).toLowerCase());
+                    });
+                    if (appState.adminSoalPagination && appState.adminSoalPagination.totalItems > 0) {
+                        appState.adminSoalPagination.totalItems--;
+                    }
+                    renderAdminSoalRows();
+                    invalidateClientCache('adminSoal|');
+                    invalidateClientCache('guruSoal|');
+                    invalidateClientCache('adminMapel|');
+                    invalidateClientCache('adminSummary|');
+                    invalidateClientCache('guruMaster|');
+                    showAlert('Terhapus', res.message, false);
+                } else {
+                    showAlert('Gagal', res.message, true);
+                }
+            }).hapusDataSoal(idSoal, mapel || '', kelas || '');
+        };
+        document.getElementById('modalConfirmAdmin').classList.remove('hide');
+    }
+
+    function konfirmasiHapusSemuaSoalAdmin() {
+        if (typeof appState === 'undefined' || typeof api === 'undefined') return;
+        let totalTarget = appState.adminSoalPagination ? appState.adminSoalPagination.totalItems : (appState.guruRawSoal || []).length;
+        if (totalTarget <= 0) return;
+
+        let paketCode = appState.adminSelectedSoalPaket || 'ALL';
+        let kelasVal = appState.adminSelectedSoalKelas || 'ALL';
+        let mapelVal = appState.adminSelectedSoalMapel || '';
+        let tipeVal = document.getElementById('adminSoalTipeFilter').value || 'ALL';
+        let searchVal = document.getElementById('adminSoalSearchInput').value.trim();
+        let groupLabel = document.getElementById('adminSoalActiveGroupBadge').innerText;
+
+        document.getElementById('confirmAdminTitle').innerText = 'Hapus Semua Soal Terpilih?';
+        document.getElementById('confirmAdminMessage').innerText =
+            'Anda yakin ingin menghapus SEMUA (' + totalTarget + ' butir) soal pada kelompok:\n' +
+            groupLabel + '?\nTindakan ini tidak dapat dibatalkan.';
+
+        appState.adminConfirmCallback = function () {
+            let batchPayload = {
+                scope: 'admin',
+                paket: paketCode,
+                kelas: kelasVal,
+                mapel: mapelVal,
+                tipe: tipeVal,
+                search: searchVal
+            };
+            api.withSuccessHandler(function (response) {
+                let res = JSON.parse(response);
+                if (res.status === 'success') {
+                    appState.guruRawSoal = [];
+                    if (appState.adminSoalPagination) appState.adminSoalPagination.totalItems = 0;
+                    renderAdminSoalRows();
+                    invalidateClientCache('adminSoal|');
+                    invalidateClientCache('guruSoal|');
+                    invalidateClientCache('adminMapel|');
+                    invalidateClientCache('adminSummary|');
+                    invalidateClientCache('guruMaster|');
+                    appState.adminSoalPage = 1;
+                    loadAdminSoal(true, true);
+                    showAlert('Semua Soal Terhapus', res.message, false);
+                } else {
+                    showAlert('Gagal Menghapus', res.message, true);
+                }
+            }).hapusSemuaSoalBatch(JSON.stringify(batchPayload));
+        };
+        document.getElementById('modalConfirmAdmin').classList.remove('hide');
+    }
+
+    // ==========================================
+    // 5. REKAP HASIL UJIAN & PENGATURAN SISTEM ADMIN (TERMASUK SUARA ANTI-CURANG)
+    // ==========================================
+    function onAdminHasilKelasChange() {
+        if (typeof appState === 'undefined') return;
+        let mapelFilterEl = document.getElementById('adminHasilMapelFilter');
+        if (mapelFilterEl) mapelFilterEl.value = 'ALL';
+        appState.adminHasilPage = 1;
+        loadAdminHasil(false);
+    }
+
+    function onAdminHasilMapelFilterChange() {
+        if (typeof appState === 'undefined') return;
+        appState.adminHasilPage = 1;
+        loadAdminHasil(false);
+    }
+
+    function onAdminHasilFilterChange() {
+        if (typeof appState === 'undefined') return;
+        appState.adminHasilPage = 1;
+        loadAdminHasil(false);
+    }
+
+    function updateAdminHasilMapelDropdown() {
+        if (typeof appState === 'undefined') return;
+        let sel = document.getElementById('adminHasilMapelFilter');
+        if (!sel) return;
+        let prevVal = sel.value || 'ALL';
+        let availList = appState.adminHasilAvailableMapel || [];
+        let html = '<option value="ALL">Semua Mata Pelajaran</option>';
+        availList.forEach(function (m) {
+            let nama = (m.namaMapel || '').trim();
+            if (!nama) return;
+            let countLabel = (m.jumlahHasil !== undefined) ? (' (' + m.jumlahHasil + ' Hasil)') : '';
+            html += '<option value="' + escapeHtml(nama) + '">' + escapeHtml(nama) + countLabel + '</option>';
+        });
+        sel.innerHTML = html;
+
+        let exists = Array.from(sel.options).some(function (o) {
+            return o.value.toLowerCase() === prevVal.toLowerCase();
+        });
+        sel.value = exists ? prevVal : 'ALL';
+    }
+
+    function goAdminHasilPage(newPage) {
+        if (typeof appState === 'undefined') return;
+        appState.adminHasilPage = newPage;
+        loadAdminHasil(false);
+    }
+
+    function changeAdminHasilLimit(newLimit) {
+        if (typeof appState === 'undefined') return;
+        appState.adminHasilLimit = newLimit;
+        appState.adminHasilPage = 1;
+        loadAdminHasil(false);
+    }
+
+    function loadAdminHasil(forceRefresh = false, silent = false) {
+        if (typeof appState === 'undefined' || typeof api === 'undefined') return;
+        let kelasFilterEl = document.getElementById('adminHasilKelasFilter');
+        let mapelFilterEl = document.getElementById('adminHasilMapelFilter');
+        let searchInpEl = document.getElementById('adminHasilSearchInput');
+        let kelasFilter = kelasFilterEl ? (kelasFilterEl.value || 'ALL') : 'ALL';
+        let mapelFilter = mapelFilterEl ? (mapelFilterEl.value || 'ALL') : 'ALL';
+        let searchQ = searchInpEl ? searchInpEl.value.trim() : '';
+
+        let reqObj = {
+            kelas: kelasFilter,
+            mapel: mapelFilter === 'ALL' ? '' : mapelFilter,
+            search: searchQ,
+            page: appState.adminHasilPage,
+            limit: appState.adminHasilLimit
+        };
+        let cacheKey = 'adminHasil|' + JSON.stringify(reqObj);
+
+        let cacheEntry = !forceRefresh ? getClientCacheEntry(cacheKey, 60000, 900000) : null;
+        if (cacheEntry) {
+            appState.adminHasilList = cacheEntry.data.data || [];
+            appState.adminHasilPagination = cacheEntry.data.pagination || null;
+            if (cacheEntry.data.essayMediaMap && typeof cacheEntry.data.essayMediaMap === 'object') {
+                appState.essayMediaMap = Object.assign(appState.essayMediaMap || {}, cacheEntry.data.essayMediaMap);
+            }
+            if (Array.isArray(cacheEntry.data.availableMapel)) {
+                appState.adminHasilAvailableMapel = cacheEntry.data.availableMapel;
+                updateAdminHasilMapelDropdown();
+            }
+            renderAdminHasilRows();
+            let needsDetailEsaiRefresh = appState.adminHasilList.some(function (h) {
+                let rawE = String(h.Jawaban_Esai || '').trim();
+                return rawE.charAt(0) === '{' && !Array.isArray(h.Detail_Esai);
+            });
+            if (!cacheEntry.isStale && !needsDetailEsaiRefresh) return;
+        } else if (!silent) {
+            let tbody = document.getElementById('adminHasilTableBody');
+            renderTableSkeletonIfEmptyOrSwitching(tbody, 8, 5, silent, forceRefresh);
+        }
+
+        api.withSuccessHandler(function (response) {
+            let res = JSON.parse(response);
+            if (res.status === 'success') {
+                let payloadData = {
+                    data: res.data || [],
+                    pagination: res.pagination,
+                    availableMapel: res.availableMapel || [],
+                    essayMediaMap: res.essayMediaMap || {}
+                };
+                setClientCache(cacheKey, payloadData);
+                if (res.essayMediaMap && typeof res.essayMediaMap === 'object') {
+                    appState.essayMediaMap = Object.assign(appState.essayMediaMap || {}, res.essayMediaMap);
+                }
+                appState.adminHasilList = payloadData.data;
+                appState.adminHasilPagination = payloadData.pagination;
+                appState.adminHasilAvailableMapel = payloadData.availableMapel;
+                updateAdminHasilMapelDropdown();
+                renderAdminHasilRows();
+            }
+        }).getSemuaHasilUjian(JSON.stringify(reqObj));
+    }
+
+    function renderAdminHasilRows() {
+        if (typeof appState === 'undefined') return;
+        let filtered = appState.adminHasilList || [];
+        let totalCount = appState.adminHasilPagination ? appState.adminHasilPagination.totalItems : filtered.length;
+
+        let badgeEl = document.getElementById('adminHasilCountBadge');
+        if (badgeEl) badgeEl.innerText = totalCount + ' Hasil';
+        renderPaginationBar('adminHasilPaginationBar', appState.adminHasilPagination, 'goAdminHasilPage', 'changeAdminHasilLimit');
+
+        let tbody = document.getElementById('adminHasilTableBody');
+        if (!tbody) return;
+        if (filtered.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="8" class="px-6 py-8 text-center text-slate-400 text-xs">Belum ada data hasil ujian masuk.</td></tr>';
+            return;
+        }
+
+        let html = '';
+        filtered.forEach(function (h) {
+            let nilaiTerkunci = hitungNilaiProporsionalFrontend(null, 0, h.Nilai_PG);
+            let kkmVal = parseInt(h.KKM || String(DEFAULT_KKM_STANDAR), 10) || DEFAULT_KKM_STANDAR;
+            let isTuntas = (nilaiTerkunci >= kkmVal);
+            let pel = parseInt(h.Jumlah_Pelanggaran || '0', 10);
+            let pelBadge = pel > 0
+                ? '<span class="bg-rose-100 text-rose-700 px-2.5 py-0.5 rounded-full text-xs font-bold">' + pel + 'x</span>'
+                : '<span class="bg-emerald-100 text-emerald-700 px-2.5 py-0.5 rounded-full text-xs font-bold">0</span>';
+            let statusKkmBadge = isTuntas
+                ? '<span class="ml-1.5 bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 rounded-full text-[10px] font-bold">Tuntas (KKM ' + kkmVal + ')</span>'
+                : '<span class="ml-1.5 bg-amber-50 text-amber-700 border border-amber-200 px-2 py-0.5 rounded-full text-[10px] font-bold">Belum Tuntas (KKM ' + kkmVal + ')</span>';
+
+            html += '<tr class="hover:bg-slate-50/70">';
+            html += '<td class="px-6 py-3.5 font-mono text-xs font-bold text-[#3B9A9C]">' + escapeHtml(h.ID_Hasil) + '</td>';
+            html += '<td class="px-6 py-3.5 font-bold text-slate-800">' + escapeHtml(h.Nama_Siswa) + '</td>';
+            html += '<td class="px-6 py-3.5 text-xs"><span class="bg-[#EBF6F6] text-[#3B9A9C] px-2.5 py-0.5 rounded-full font-bold">' + escapeHtml(h.Kelas) + '</span></td>';
+            let mapelSub = h.Mata_Pelajaran ? '<div class="text-[11px] font-sans text-slate-400">' + escapeHtml(h.Mata_Pelajaran) + '</div>' : '';
+            html += '<td class="px-6 py-3.5 font-mono text-xs text-slate-600"><div>' + escapeHtml(h.ID_Ujian) + '</div>' + mapelSub + '</td>';
+            html += '<td class="px-6 py-3.5"><span class="font-extrabold text-[#3B9A9C]">' + nilaiTerkunci + '</span><span class="text-[11px] text-slate-400"> / 100</span>' + statusKkmBadge + '</td>';
+            html += '<td class="px-6 py-3.5">' + pelBadge + '</td>';
+            html += '<td class="px-6 py-3.5 text-xs text-slate-500">' + escapeHtml(h.Waktu_Selesai) + '</td>';
+            html += '<td class="px-6 py-3.5 text-center space-x-1.5">';
+            html += '<button type="button" onclick="editNilaiHasilAdminById(\'' + escapeJsAttr(h.ID_Hasil) + '\')" class="px-2.5 py-1.5 rounded-lg bg-[#EBF6F6] text-[#3B9A9C] hover:bg-[#3B9A9C] hover:text-white text-xs font-bold" title="Ubah Nilai Siswa"><i class="fas fa-edit"></i></button>';
+            html += '<button type="button" onclick="konfirmasiResetHasilAdmin(\'' + escapeJsAttr(h.ID_Hasil) + '\', \'' + escapeJsAttr(h.Nama_Siswa) + '\')" class="px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-600 hover:text-white text-xs font-bold" title="Reset / Izinkan Ujian Ulang"><i class="fas fa-redo"></i></button>';
+            html += '</td>';
+            html += '</tr>';
+        });
+        tbody.innerHTML = html;
+    }
+
+    function editNilaiHasilAdminById(idHasil) {
+        if (typeof appState === 'undefined') return;
+        let item = (appState.adminHasilList || []).find(function (h) { return h.ID_Hasil === idHasil; });
+        if (item && typeof bukaModalEditNilaiHasil === 'function') {
+            bukaModalEditNilaiHasil(item, 'admin');
+        }
+    }
+
+    function groupHasilByKelasDanMapel(rows) {
+        let groupMap = {};
+        (rows || []).forEach(function (h) {
+            let normKelas = normalizeTingkatKelasFrontend(h.Kelas || h.Tingkat_Kelas_Ujian || '-') || '-';
+            let hasOfficialMapel = !!(h.Mata_Pelajaran && String(h.Mata_Pelajaran).trim() !== '');
+            let mapelLabel = hasOfficialMapel
+                ? String(h.Mata_Pelajaran).trim()
+                : (String(h.ID_Ujian || 'Tanpa Mapel').trim());
+            let key = normKelas.toLowerCase() + '||' + mapelLabel.toLowerCase();
+
+            if (!groupMap[key]) {
+                groupMap[key] = {
+                    key: key,
+                    kelas: normKelas,
+                    mapel: mapelLabel,
+                    hasOfficialMapel: hasOfficialMapel,
+                    guruPengampu: '',
+                    nipGuru: '',
+                    rows: []
+                };
+            }
+            groupMap[key].rows.push(h);
+            let gNama = (h.Guru_Pengampu || '').trim();
+            if (!groupMap[key].guruPengampu && gNama && gNama !== '-' && gNama.toLowerCase() !== 'belum diampu') {
+                groupMap[key].guruPengampu = gNama;
+                groupMap[key].nipGuru = (h.NIP_Guru || '').trim();
+            }
+        });
+
+        let groups = Object.keys(groupMap).map(function (k) { return groupMap[k]; });
+        groups.sort(function (a, b) {
+            let koA = getKelasSortOrderFrontend(a.kelas);
+            let koB = getKelasSortOrderFrontend(b.kelas);
+            if (koA !== koB) return koA - koB;
+            let kCmp = String(a.kelas).localeCompare(String(b.kelas));
+            if (kCmp !== 0) return kCmp;
+            if (a.hasOfficialMapel !== b.hasOfficialMapel) return a.hasOfficialMapel ? -1 : 1;
+            return String(a.mapel).localeCompare(String(b.mapel));
+        });
+        return groups;
+    }
+
+    function cetakPdfHasilAdmin() {
+        if (typeof appState === 'undefined' || typeof api === 'undefined') return;
+        let kelasFilterEl = document.getElementById('adminHasilKelasFilter');
+        let mapelFilterEl = document.getElementById('adminHasilMapelFilter');
+        let searchInpEl = document.getElementById('adminHasilSearchInput');
+        let kelasFilter = kelasFilterEl ? (kelasFilterEl.value || 'ALL') : 'ALL';
+        let mapelFilter = mapelFilterEl ? (mapelFilterEl.value || 'ALL') : 'ALL';
+        let searchQ = searchInpEl ? searchInpEl.value.trim() : '';
+
+        let btn = document.getElementById('btnCetakPdfHasilAdmin');
+        let origHtml = btn ? btn.innerHTML : '';
+        if (btn) {
+            btn.disabled = true;
+            btn.innerHTML = '<i class="fas fa-spinner fa-spin mr-1.5"></i>Memuat Data...';
+        }
+
+        let reqObj = {
+            kelas: kelasFilter,
+            mapel: '',
+            search: searchQ,
+            exportAll: true
+        };
+
+        api.withSuccessHandler(function (response) {
+            if (btn) {
+                btn.disabled = false;
+                btn.innerHTML = origHtml;
+            }
+            let res = JSON.parse(response);
+            if (res.status === 'success') {
+                let groups = groupHasilByKelasDanMapel(res.data || []);
+                if (groups.length === 0) {
+                    return showAlert('Data Kosong', 'Belum ada data hasil ujian yang tersedia untuk dicetak ke PDF.', true);
+                }
+
+                let activeMapelLow = (mapelFilter && mapelFilter !== 'ALL') ? mapelFilter.toLowerCase() : '';
+                groups.forEach(function (g) {
+                    g.checked = activeMapelLow ? (g.mapel.toLowerCase() === activeMapelLow) : true;
+                    g.searchQ = searchQ;
+                });
+
+                if (!groups.some(function (g) { return g.checked; })) {
+                    groups.forEach(function (g) { g.checked = true; });
+                }
+
+                appState.adminPdfModalGroups = groups;
+                bukaModalCetakPdfAdmin(kelasFilter);
+            } else {
+                showAlert('Gagal Cetak PDF', res.message || 'Gagal mengambil data hasil ujian.', true);
+            }
+        }).withFailureHandler(function (err) {
+            if (btn) {
+                btn.disabled = false;
+                btn.innerHTML = origHtml;
+            }
+            showAlert('Error Sistem', (err && err.message) ? err.message : String(err), true);
+        }).getSemuaHasilUjian(JSON.stringify(reqObj));
+    }
+
+    function bukaModalCetakPdfAdmin(kelasFilter) {
+        if (typeof appState === 'undefined') return;
+        let groups = appState.adminPdfModalGroups || [];
+        let subEl = document.getElementById('cetakPdfAdminSubLabel');
+        if (subEl) {
+            let scopeTxt = (kelasFilter && kelasFilter !== 'ALL') ? ('Cakupan: ' + kelasFilter) : 'Cakupan: Semua Kelas';
+            subEl.innerText = scopeTxt + ' • Setiap pasangan Kelas & Mapel dicetak pada halaman PDF terpisah.';
+        }
+        let countEl = document.getElementById('cetakPdfAdminGroupCount');
+        if (countEl) {
+            countEl.innerText = groups.length + ' Kelompok (Kelas • Mapel) Tersedia';
+        }
+        renderModalCetakPdfAdminList();
+        let modalEl = document.getElementById('modalCetakPdfAdmin');
+        if (modalEl) modalEl.classList.remove('hide');
+    }
+
+    function tutupModalCetakPdfAdmin() {
+        let modalEl = document.getElementById('modalCetakPdfAdmin');
+        if (modalEl) modalEl.classList.add('hide');
+    }
+
+    function renderModalCetakPdfAdminList() {
+        if (typeof appState === 'undefined') return;
+        let listEl = document.getElementById('cetakPdfAdminGroupList');
+        if (!listEl) return;
+        let groups = appState.adminPdfModalGroups || [];
+
+        let html = '';
+        groups.forEach(function (g, idx) {
+            let guruTxt = g.guruPengampu ? ('Pengampu: ' + escapeHtml(g.guruPengampu)) : 'Pengampu: Belum Diampu';
+            let badgeType = g.hasOfficialMapel
+                ? '<span class="bg-[#EBF6F6] text-[#3B9A9C] text-[10px] font-extrabold px-2 py-0.5 rounded-full">' + escapeHtml(g.kelas) + '</span>'
+                : '<span class="bg-slate-100 text-slate-600 text-[10px] font-bold px-2 py-0.5 rounded-full">' + escapeHtml(g.kelas) + '</span>';
+
+            html += '<label class="flex items-start space-x-3 p-3 rounded-2xl border border-slate-200/80 hover:border-[#3B9A9C] hover:bg-[#F4F8F8] cursor-pointer transition-colors">';
+            html += '<input type="checkbox" ' + (g.checked ? 'checked ' : '') + 'onchange="toggleCetakPdfAdminGroup(' + idx + ', this.checked)" class="mt-1 w-4 h-4 rounded text-[#3B9A9C] focus:ring-[#3B9A9C]">';
+            html += '<div class="flex-1 min-w-0">';
+            html += '<div class="flex flex-wrap items-center justify-between gap-2">';
+            html += '<span class="font-extrabold text-slate-800 text-xs sm:text-sm truncate">' + escapeHtml(g.mapel) + '</span>';
+            html += '<div class="flex items-center space-x-1.5 shrink-0">' + badgeType + '<span class="bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-extrabold px-2 py-0.5 rounded-full">' + g.rows.length + ' Siswa</span></div>';
+            html += '</div>';
+            html += '<p class="text-[11px] text-slate-500 mt-0.5">' + guruTxt + '</p>';
+            html += '</div></label>';
+        });
+        listEl.innerHTML = html;
+        updateCetakPdfAdminSubmitBtn();
+    }
+
+    function toggleCetakPdfAdminGroup(idx, isChecked) {
+        if (typeof appState === 'undefined' || !appState.adminPdfModalGroups || !appState.adminPdfModalGroups[idx]) return;
+        appState.adminPdfModalGroups[idx].checked = !!isChecked;
+        updateCetakPdfAdminSubmitBtn();
+    }
+
+    function setSemuaCetakPdfAdmin(checked) {
+        if (typeof appState === 'undefined') return;
+        (appState.adminPdfModalGroups || []).forEach(function (g) {
+            g.checked = !!checked;
+        });
+        renderModalCetakPdfAdminList();
+    }
+
+    function updateCetakPdfAdminSubmitBtn() {
+        let btn = document.getElementById('btnEksekusiCetakPdfAdmin');
+        if (!btn || typeof appState === 'undefined') return;
+        let selectedCount = (appState.adminPdfModalGroups || []).filter(function (g) { return !!g.checked; }).length;
+        btn.disabled = (selectedCount === 0);
+        btn.innerHTML = '<i class="fas fa-file-pdf mr-1.5"></i>Unduh PDF (' + selectedCount + ' Halaman)';
+    }
+
+    function eksekusiCetakPdfAdminTerpilih() {
+        if (typeof appState === 'undefined') return;
+        let selected = (appState.adminPdfModalGroups || []).filter(function (g) { return !!g.checked; });
+        if (selected.length === 0) {
+            return showAlert('Belum Ada Mapel Dipilih', 'Centang minimal 1 mata pelajaran untuk dicetak ke PDF.', true);
+        }
+
+        let sections = selected.map(function (g) {
+            let filterDesc = g.mapel + ' • ' + g.kelas + (g.searchQ ? (' • Cari: "' + g.searchQ + '"') : '');
+            let sectionSigners = g.guruPengampu
+                ? [{ nama: g.guruPengampu, nip: g.nipGuru || '', mapel: g.mapel }]
+                : [];
+            return {
+                title: 'DAFTAR NILAI SISWA - ' + String(g.mapel).toUpperCase() + ' (' + g.kelas + ')',
+                filterLabel: filterDesc,
+                rows: g.rows,
+                signers: sectionSigners,
+                fallbackMapelLabel: g.mapel
+            };
+        });
+
+        let prefix = (selected.length === 1)
+            ? ('Rekap_Nilai_' + selected[0].kelas + '_' + selected[0].mapel)
+            : ('Rekap_Nilai_' + selected.length + '_Mapel');
+
+        tutupModalCetakPdfAdmin();
+        if (typeof generateNilaiSiswaPdfDocument === 'function') {
+            generateNilaiSiswaPdfDocument({
+                sections: sections,
+                filenamePrefix: prefix
+            });
+        }
+    }
+
+    function konfirmasiResetHasilAdmin(idHasil, namaSiswa) {
+        if (typeof appState === 'undefined' || typeof api === 'undefined') return;
+        document.getElementById('confirmAdminTitle').innerText = 'Reset Hasil Ujian Siswa?';
+        document.getElementById('confirmAdminMessage').innerText = 'Menghapus hasil ujian "' + namaSiswa + '" (' + idHasil + ') akan mengizinkan siswa mengerjakan ulang ujian tersebut.';
+        appState.adminConfirmCallback = function () {
+            api.withSuccessHandler(function (response) {
+                let res = JSON.parse(response);
+                if (res.status === 'success') {
+                    appState.adminHasilList = (appState.adminHasilList || []).filter(h => h.ID_Hasil !== idHasil);
+                    if (appState.adminHasilPagination && appState.adminHasilPagination.totalItems > 0) {
+                        appState.adminHasilPagination.totalItems--;
+                    }
+                    renderAdminHasilRows();
+                    invalidateClientCache('adminHasil|');
+                    invalidateClientCache('guruNilai|');
+                    invalidateClientCache('adminSummary|');
+                    showAlert('Direset', res.message, false);
+                }
+            }).hapusHasilUjian(idHasil);
+        };
+        document.getElementById('modalConfirmAdmin').classList.remove('hide');
+    }
+
+    function exportHasilUjianCSV() {
+        if (typeof appState === 'undefined') return;
+        let list = appState.adminHasilList || [];
+        if (list.length === 0) {
+            return showAlert('Data Kosong', 'Belum ada data hasil ujian untuk diekspor.', true);
+        }
+        let csv = 'ID_Hasil,ID_Ujian,Nama_Siswa,Kelas,Nilai_Akhir_Skala_100,KKM,Status_Ketuntasan,Jumlah_Pelanggaran,Waktu_Selesai\n';
+        list.forEach(function (h) {
+            let nilaiTerkunci = hitungNilaiProporsionalFrontend(null, 0, h.Nilai_PG);
+            let kkmVal = parseInt(h.KKM || String(DEFAULT_KKM_STANDAR), 10) || DEFAULT_KKM_STANDAR;
+            let statusKetuntasan = (nilaiTerkunci >= kkmVal) ? 'Tuntas' : 'Belum Tuntas';
+            csv += [h.ID_Hasil, h.ID_Ujian, '"' + (h.Nama_Siswa || '') + '"', '"' + (h.Kelas || '') + '"', nilaiTerkunci, kkmVal, statusKetuntasan, h.Jumlah_Pelanggaran, '"' + (h.Waktu_Selesai || '') + '"'].join(',') + '\n';
+        });
+        let blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+        let url = URL.createObjectURL(blob);
+        let a = document.createElement('a');
+        a.href = url;
+        a.download = 'Rekap_Hasil_Ujian_' + new Date().toISOString().slice(0, 10) + '.csv';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+    }
+
+    function loadAdminSettingsForm() {
+        if (typeof appState === 'undefined') return;
+        let s = appState.systemSettings || {};
+        let elSekolah = document.getElementById('setNamaSekolah');
+        let elTahun = document.getElementById('setTahunAjaran');
+        let elReg = document.getElementById('setIzinkanRegistrasi');
+        let elPin = document.getElementById('setPinRegistrasi');
+        let elBatas = document.getElementById('setBatasPelanggaran');
+        let elMaint = document.getElementById('setStatusMaintenance');
+        let elJenisSuara = document.getElementById('setJenisSuaraPelanggaran');
+        let elTeksSuara = document.getElementById('setTeksSuaraPelanggaran');
+        let elAudioKustom = document.getElementById('setAudioKustomPelanggaran');
+
+        if (elSekolah) elSekolah.value = s.Nama_Sekolah || 'PKBM Assolahiyah';
+        if (elTahun) elTahun.value = s.Tahun_Ajaran || '2026/2027 - Semester Ganjil';
+        if (elReg) elReg.value = s.Izinkan_Registrasi || 'Aktif';
+        if (elPin) elPin.value = s.PIN_Registrasi || '';
+        if (elBatas) elBatas.value = s.Batas_Pelanggaran || '3';
+        if (elMaint) elMaint.value = s.Status_Maintenance || 'Nonaktif';
+
+        let jenisSuaraVal = (s.Jenis_Suara_Pelanggaran || 'sirine').trim().toLowerCase();
+        if (elJenisSuara) elJenisSuara.value = jenisSuaraVal;
+        if (elTeksSuara) {
+            elTeksSuara.value = s.Teks_Suara_Pelanggaran || 'Peringatan! Dilarang keluar dari halaman ujian atau mencontek!';
+        }
+
+        let audioUrlVal = (s.Audio_Kustom_Pelanggaran || '').trim();
+        let audioFileInp = document.getElementById('inputAudioPelanggaranFile');
+        if (audioFileInp) audioFileInp.value = '';
+        appState.isUploadingAudioPelanggaran = false;
+
+        if (audioUrlVal) {
+            if (elAudioKustom) elAudioKustom.value = audioUrlVal;
+            showUploadAudioPelanggaranPreview(audioUrlVal, 'Audio Peringatan Kustom Tersimpan');
+        } else {
+            hapusAudioPelanggaranTerpilih();
+        }
+
+        onJenisSuaraPelanggaranChange();
+    }
+
+    function onJenisSuaraPelanggaranChange() {
+        let selEl = document.getElementById('setJenisSuaraPelanggaran');
+        let areaTeksEl = document.getElementById('areaSettingTeksSuara');
+        let areaCustomEl = document.getElementById('areaSettingAudioKustom');
+        if (!selEl) return;
+
+        let jenis = (selEl.value || 'sirine').trim().toLowerCase();
+        if (areaTeksEl) areaTeksEl.classList.toggle('hide', jenis !== 'tts');
+        if (areaCustomEl) areaCustomEl.classList.toggle('hide', jenis !== 'custom');
+    }
+
+    function tesSuaraPelanggaranAdmin() {
+        let selEl = document.getElementById('setJenisSuaraPelanggaran');
+        let teksEl = document.getElementById('setTeksSuaraPelanggaran');
+        let audioEl = document.getElementById('setAudioKustomPelanggaran');
+
+        let jenis = selEl ? (selEl.value || 'sirine').trim().toLowerCase() : 'sirine';
+        let teks = teksEl ? teksEl.value.trim() : '';
+        let customUrl = audioEl ? audioEl.value.trim() : '';
+
+        if (jenis === 'off' || jenis === 'nonaktif') {
+            return showAlert('Suara Peringatan Nonaktif', 'Jenis suara peringatan saat ini dipilih Nonaktif. Pilih salah satu jenis suara di atas lalu klik Tes Suara.', false);
+        }
+
+        if (jenis === 'custom' && !customUrl) {
+            return showAlert('File Audio Belum Dipilih', 'Silakan unggah file audio kustom (.mp3 / .wav / .ogg) terlebih dahulu sebelum mengetes suara.', true);
+        }
+
+        if (typeof unlockViolationAudioEngine === 'function') {
+            unlockViolationAudioEngine();
+        }
+        if (typeof playViolationAlertAudio === 'function') {
+            playViolationAlertAudio({
+                Jenis_Suara_Pelanggaran: jenis,
+                Teks_Suara_Pelanggaran: teks || 'Peringatan! Dilarang keluar dari halaman ujian atau mencontek!',
+                Audio_Kustom_Pelanggaran: customUrl
+            });
+        }
+    }
+
+    function triggerPilihFileAudioPelanggaran() {
+        if (typeof appState !== 'undefined' && appState.isUploadingAudioPelanggaran) return;
+        let fileInp = document.getElementById('inputAudioPelanggaranFile');
+        if (fileInp) fileInp.click();
+    }
+
+    function handlePilihFileAudioPelanggaran(inputEl) {
+        if (!inputEl || !inputEl.files || !inputEl.files[0]) return;
+        if (typeof appState === 'undefined' || typeof api === 'undefined') return;
+        let file = inputEl.files[0];
+
+        let fileNameLow = (file.name || '').toLowerCase();
+        let validExt = /\.(mp3|wav|ogg|m4a|aac|webm)$/i.test(fileNameLow);
+        let validMime = file.type && (file.type.indexOf('audio/') === 0 || file.type === 'application/ogg');
+
+        if (!validMime && !validExt) {
+            inputEl.value = '';
+            return showAlert('Format File Tidak Didukung', 'Harap pilih file rekaman atau efek suara berformat MP3, WAV, OGG, atau M4A.', true);
+        }
+
+        if (file.size > 4 * 1024 * 1024) {
+            inputEl.value = '';
+            return showAlert('Ukuran Audio Terlalu Besar', 'Ukuran file audio maksimal 4 MB. Gunakan rekaman suara berdurasi singkat agar cepat diputar di HP siswa.', true);
+        }
+
+        appState.isUploadingAudioPelanggaran = true;
+        let emptyBox = document.getElementById('areaUploadAudioEmpty');
+        let previewBox = document.getElementById('areaUploadAudioPreview');
+        let loadingBox = document.getElementById('areaUploadAudioLoading');
+        let btnSimpan = document.getElementById('btnSimpanPengaturanAdmin');
+
+        if (emptyBox) emptyBox.classList.add('hide');
+        if (previewBox) previewBox.classList.add('hide');
+        if (loadingBox) loadingBox.classList.remove('hide');
+        if (btnSimpan) btnSimpan.disabled = true;
+
+        function selesaiUploadAudioSukses(audioUrl, labelFile) {
+            appState.isUploadingAudioPelanggaran = false;
+            if (btnSimpan) btnSimpan.disabled = false;
+            if (loadingBox) loadingBox.classList.add('hide');
+            let hiddenInp = document.getElementById('setAudioKustomPelanggaran');
+            if (hiddenInp) hiddenInp.value = audioUrl;
+            showUploadAudioPelanggaranPreview(audioUrl, labelFile);
+        }
+
+        function selesaiUploadAudioGagal(pesanError) {
+            appState.isUploadingAudioPelanggaran = false;
+            if (btnSimpan) btnSimpan.disabled = false;
+            if (loadingBox) loadingBox.classList.add('hide');
+            let hiddenInp = document.getElementById('setAudioKustomPelanggaran');
+            let prevVal = hiddenInp ? hiddenInp.value : '';
+            if (prevVal) {
+                showUploadAudioPelanggaranPreview(prevVal, 'Audio Peringatan Terpasang');
+            } else if (emptyBox) {
+                emptyBox.classList.remove('hide');
+            }
+            inputEl.value = '';
+            showAlert('Gagal Mengunggah Audio', pesanError, true);
+        }
+
+        let reader = new FileReader();
+        reader.onload = function (ev) {
+            let rawDataUrl = ev.target.result || '';
+            let uploadPayload = {
+                base64Data: rawDataUrl,
+                mimeType: file.type || 'audio/mpeg',
+                fileName: file.name || 'suara_peringatan.mp3'
+            };
+
+            api.withSuccessHandler(function (response) {
+                try {
+                    let res = JSON.parse(response);
+                    if (res.status === 'success' && res.data && res.data.audioUrl) {
+                        selesaiUploadAudioSukses(res.data.audioUrl, file.name || res.data.fileName || 'Suara Peringatan');
+                    } else {
+                        selesaiUploadAudioGagal(res.message || 'Gagal mengunggah file audio.');
+                    }
+                } catch (e) {
+                    selesaiUploadAudioGagal('Respons server tidak valid saat mengunggah file audio.');
+                }
+            }).withFailureHandler(function (err) {
+                selesaiUploadAudioGagal(err && err.message ? err.message : 'Koneksi terputus saat mengunggah file audio.');
+            }).uploadAudioPelanggaranDrive(JSON.stringify(uploadPayload));
+        };
+        reader.onerror = function () {
+            selesaiUploadAudioGagal('File audio tidak dapat dibaca dari penyimpanan perangkat.');
+        };
+        reader.readAsDataURL(file);
+    }
+
+    function showUploadAudioPelanggaranPreview(audioUrl, labelText) {
+        let emptyBox = document.getElementById('areaUploadAudioEmpty');
+        let loadingBox = document.getElementById('areaUploadAudioLoading');
+        let previewBox = document.getElementById('areaUploadAudioPreview');
+        let nameEl = document.getElementById('previewAudioPelanggaranName');
+
+        if (emptyBox) emptyBox.classList.add('hide');
+        if (loadingBox) loadingBox.classList.add('hide');
+        if (previewBox) previewBox.classList.remove('hide');
+        if (nameEl) nameEl.innerText = labelText || 'Audio Peringatan Terpasang';
+    }
+
+    function hapusAudioPelanggaranTerpilih() {
+        if (typeof stopViolationAlertAudio === 'function') {
+            stopViolationAlertAudio();
+        }
+        let hiddenInp = document.getElementById('setAudioKustomPelanggaran');
+        if (hiddenInp) hiddenInp.value = '';
+        let fileInp = document.getElementById('inputAudioPelanggaranFile');
+        if (fileInp) fileInp.value = '';
+
+        let previewBox = document.getElementById('areaUploadAudioPreview');
+        let loadingBox = document.getElementById('areaUploadAudioLoading');
+        let emptyBox = document.getElementById('areaUploadAudioEmpty');
+        if (previewBox) previewBox.classList.add('hide');
+        if (loadingBox) loadingBox.classList.add('hide');
+        if (emptyBox) emptyBox.classList.remove('hide');
+    }
+
+    function submitPengaturanAdmin() {
+        if (typeof appState === 'undefined' || typeof api === 'undefined') return;
+        if (appState.isUploadingAudioPelanggaran) {
+            return showAlert('Sedang Mengunggah Audio', 'Mohon tunggu proses unggah file audio selesai sebelum menyimpan pengaturan.', true);
+        }
+
+        let jenisSuara = (document.getElementById('setJenisSuaraPelanggaran') || {}).value || 'sirine';
+        let teksSuara = ((document.getElementById('setTeksSuaraPelanggaran') || {}).value || '').trim() || 'Peringatan! Dilarang keluar dari halaman ujian atau mencontek!';
+        let audioKustom = ((document.getElementById('setAudioKustomPelanggaran') || {}).value || '').trim();
+
+        if (jenisSuara === 'custom' && !audioKustom) {
+            return showAlert('File Audio Belum Diunggah', 'Anda memilih mode Audio Kustom. Silakan unggah file audio (.mp3/.wav/.ogg) terlebih dahulu atau pilih jenis suara lain.', true);
+        }
+
+        if (typeof stopViolationAlertAudio === 'function') {
+            stopViolationAlertAudio();
+        }
+
+        let payload = {
+            Nama_Sekolah: document.getElementById('setNamaSekolah').value.trim(),
+            Tahun_Ajaran: document.getElementById('setTahunAjaran').value.trim(),
+            Izinkan_Registrasi: document.getElementById('setIzinkanRegistrasi').value,
+            PIN_Registrasi: document.getElementById('setPinRegistrasi').value.trim().toUpperCase(),
+            Batas_Pelanggaran: document.getElementById('setBatasPelanggaran').value.trim() || '0',
+            Status_Maintenance: document.getElementById('setStatusMaintenance').value,
+            Jenis_Suara_Pelanggaran: jenisSuara,
+            Teks_Suara_Pelanggaran: teksSuara,
+            Audio_Kustom_Pelanggaran: audioKustom
+        };
+
+        let btn = document.getElementById('btnSimpanPengaturanAdmin');
+        let origText = btn.innerHTML;
+        btn.innerHTML = '<i class="fas fa-spinner fa-spin mr-2"></i>Menyimpan...';
+        btn.disabled = true;
+
+        api.withSuccessHandler(function (response) {
+            btn.innerHTML = origText; btn.disabled = false;
+            let res = JSON.parse(response);
+            if (res.status === 'success') {
+                appState.systemSettings = Object.assign({}, appState.systemSettings, res.data);
+                applySystemSettingsToUI();
+                invalidateClientCache('adminSummary|');
+                showAlert('Tersimpan', res.message, false);
+            } else {
+                showAlert('Gagal', res.message, true);
+            }
+        }).simpanPengaturanSistem(JSON.stringify(payload));
+    }
+
+    function jalankanSetupDatabaseAdmin() {
+        if (typeof api === 'undefined') return;
+        api.withSuccessHandler(function (response) {
+            let res = JSON.parse(response);
+            invalidateClientCache('');
+            showAlert(res.status === 'success' ? 'Sinkronisasi Berhasil' : 'Gagal', res.message, res.status !== 'success');
+            if (res.status === 'success') loadAdminOverview(true);
+        }).jalankanSetupDatabaseDariWeb();
+    }
+
+    // ==========================================
+    // 6. MODAL FORM UJIAN & FORM SOAL (SHARED GURU & ADMIN)
+    // ==========================================
+    const FORM_UJIAN_KELAS_OPTIONS = [
+        { value: 'Semua Kelas', label: 'Semua Kelas (Paket A, B, C)' },
+        { value: 'Kelas 4', label: 'Kelas 4 (Paket A)' },
+        { value: 'Kelas 5', label: 'Kelas 5 (Paket A)' },
+        { value: 'Kelas 6', label: 'Kelas 6 (Paket A)' },
+        { value: 'Kelas 7', label: 'Kelas 7 (Paket B)' },
+        { value: 'Kelas 8', label: 'Kelas 8 (Paket B)' },
+        { value: 'Kelas 9', label: 'Kelas 9 (Paket B)' },
+        { value: 'Kelas 10', label: 'Kelas 10 (Paket C)' },
+        { value: 'Kelas 11', label: 'Kelas 11 (Paket C)' },
+        { value: 'Kelas 12', label: 'Kelas 12 (Paket C)' }
+    ];
+
+    function ensureMasterMapelForUjianForm(onReadyCallback) {
+        if (typeof appState === 'undefined' || typeof api === 'undefined') return;
+        if (appState.initialMasterMapel && appState.initialMasterMapel.length > 0) {
+            appState.adminAllMasterMapel = appState.initialMasterMapel;
+            appState.initialMasterMapel = null;
+            setClientCache('adminMasterMapelAll', appState.adminAllMasterMapel);
+            if (typeof onReadyCallback === 'function') onReadyCallback();
+            return;
+        }
+
+        if (appState.currentUser && appState.currentUser.role === 'guru' && appState.guruSemuaMapel && appState.guruSemuaMapel.length > 0) {
+            appState.adminAllMasterMapel = appState.guruSemuaMapel;
+            if (typeof onReadyCallback === 'function') onReadyCallback();
+            return;
+        }
+
+        let cacheEntry = getClientCacheEntry('adminMasterMapelAll', 60000, 900000);
+        if (cacheEntry && Array.isArray(cacheEntry.data) && cacheEntry.data.length > 0) {
+            appState.adminAllMasterMapel = cacheEntry.data;
+            if (typeof onReadyCallback === 'function') onReadyCallback();
+            if (!cacheEntry.isStale) return;
+        } else if (appState.adminAllMasterMapel && appState.adminAllMasterMapel.length > 0) {
+            if (typeof onReadyCallback === 'function') onReadyCallback();
+        }
+
+        api.withSuccessHandler(function (response) {
+            try {
+                let res = JSON.parse(response);
+                if (res.status === 'success') {
+                    appState.adminAllMasterMapel = res.data || [];
+                    setClientCache('adminMasterMapelAll', appState.adminAllMasterMapel);
+                    if (typeof onReadyCallback === 'function') onReadyCallback();
+                }
+            } catch (e) { }
+        }).getDaftarMapel('ALL');
+    }
+
+    function syncAllExistingUjianCacheAfterChange(upsertedList, removedId) {
+        if (typeof appState === 'undefined') return;
+        if (!Array.isArray(appState.allExistingUjianForCheck)) {
+            appState.allExistingUjianForCheck = [];
+        }
+        if (removedId) {
+            appState.allExistingUjianForCheck = appState.allExistingUjianForCheck.filter(function (u) {
+                return String(u.ID_Ujian || '').trim() !== String(removedId).trim();
+            });
+        }
+        if (Array.isArray(upsertedList)) {
+            upsertedList.forEach(function (item) {
+                if (!item || !item.ID_Ujian) return;
+                let idx = appState.allExistingUjianForCheck.findIndex(function (u) { return u.ID_Ujian === item.ID_Ujian; });
+                if (idx > -1) appState.allExistingUjianForCheck[idx] = item;
+                else appState.allExistingUjianForCheck.unshift(item);
+            });
+        }
+        invalidateClientCache('adminAllUjianForCheck');
+    }
+
+    function ensureAllExistingUjianForForm(onReadyCallback) {
+        if (typeof appState === 'undefined' || typeof api === 'undefined') return;
+        let cacheEntry = getClientCacheEntry('adminAllUjianForCheck', 60000, 900000);
+        if (cacheEntry && Array.isArray(cacheEntry.data)) {
+            appState.allExistingUjianForCheck = cacheEntry.data;
+            if (typeof onReadyCallback === 'function') onReadyCallback();
+            if (!cacheEntry.isStale) return;
+        } else if (Array.isArray(appState.allExistingUjianForCheck) && appState.allExistingUjianForCheck.length > 0) {
+            if (typeof onReadyCallback === 'function') onReadyCallback();
+        }
+
+        api.withSuccessHandler(function (response) {
+            try {
+                let res = JSON.parse(response);
+                if (res.status === 'success') {
+                    appState.allExistingUjianForCheck = res.data || [];
+                    setClientCache('adminAllUjianForCheck', appState.allExistingUjianForCheck);
+                    if (typeof onReadyCallback === 'function') onReadyCallback();
+                }
+            } catch (e) { }
+        }).withFailureHandler(function () { }).getSemuaUjian();
+    }
+
+    function getScheduledExamConflictForForm(mapelName, kelasRaw, excludeExamId) {
+        if (typeof appState === 'undefined') return null;
+        let mapelLow = String(mapelName || '').trim().toLowerCase();
+        if (!mapelLow) return null;
+
+        let rawTargetKelas = String(kelasRaw || 'Semua Kelas').trim();
+        let targetKelasLow = (rawTargetKelas.toLowerCase() === 'semua kelas')
+            ? 'semua kelas'
+            : normalizeTingkatKelasFrontend(rawTargetKelas).toLowerCase();
+        let excludeClean = String(excludeExamId || '').trim();
+
+        let sourceUjian = (Array.isArray(appState.allExistingUjianForCheck) && appState.allExistingUjianForCheck.length > 0)
+            ? appState.allExistingUjianForCheck
+            : (appState.guruRawData || []);
+
+        for (let i = 0; i < sourceUjian.length; i++) {
+            let u = sourceUjian[i];
+            if (!u || !u.ID_Ujian) continue;
+            let uId = String(u.ID_Ujian || '').trim();
+            if (excludeClean && uId === excludeClean) continue;
+
+            let uMapelLow = String(u.Mata_Pelajaran || '').trim().toLowerCase();
+            if (!uMapelLow || uMapelLow !== mapelLow) continue;
+
+            let uRawKelas = String(u.Tingkat_Kelas || 'Semua Kelas').trim();
+            let uKelasNorm = (uRawKelas.toLowerCase() === 'semua kelas')
+                ? 'Semua Kelas'
+                : normalizeTingkatKelasFrontend(uRawKelas);
+            let uKelasLow = uKelasNorm.toLowerCase();
+
+            if (uKelasLow === targetKelasLow || uKelasLow === 'semua kelas' || targetKelasLow === 'semua kelas') {
+                return u;
+            }
+        }
+        return null;
+    }
+
+    function updateFormUjianSingleConflictNotice() {
+        if (typeof appState === 'undefined') return;
+        let noticeEl = document.getElementById('formUjianSingleConflictNotice');
+        let btn = document.getElementById('btnSubmitFormUjian');
+
+        if (appState.formUjianIsMultiMode) {
+            appState.formUjianHasSingleConflict = false;
+            if (noticeEl) {
+                noticeEl.classList.add('hide');
+                noticeEl.innerText = '';
+            }
+            if (btn) {
+                btn.disabled = false;
+                btn.classList.remove('opacity-50', 'cursor-not-allowed');
+            }
+            return;
+        }
+
+        let selMapel = document.getElementById('inputFormMapel');
+        let selKelas = document.getElementById('inputFormKelas');
+        let idInp = document.getElementById('inputFormIdUjian');
+        let mapelVal = selMapel ? selMapel.value.trim() : '';
+        let kelasVal = selKelas ? selKelas.value.trim() : '';
+        let excludeId = idInp ? idInp.value.trim() : '';
+
+        let conflictExam = mapelVal ? getScheduledExamConflictForForm(mapelVal, kelasVal, excludeId) : null;
+        appState.formUjianHasSingleConflict = !!conflictExam;
+
+        if (noticeEl) {
+            if (conflictExam) {
+                let conflictKelasLabel = conflictExam.Tingkat_Kelas || kelasVal;
+                noticeEl.innerHTML = '<i class="fas fa-exclamation-triangle mr-1.5"></i>Jadwal ujian <strong>' + escapeHtml(mapelVal) + ' (' + escapeHtml(conflictKelasLabel) + ')</strong> sudah ada (<code>' + escapeHtml(conflictExam.ID_Ujian) + '</code>). Tidak bisa membuat double ujian; silakan edit atau hapus jadwal yang sudah ada.';
+                noticeEl.classList.remove('hide');
+            } else {
+                noticeEl.innerText = '';
+                noticeEl.classList.add('hide');
+            }
+        }
+
+        if (btn) {
+            btn.disabled = !!conflictExam;
+            btn.classList.toggle('opacity-50', !!conflictExam);
+            btn.classList.toggle('cursor-not-allowed', !!conflictExam);
+        }
+    }
+
+    function buildFormUjianMapelKey(kelasNorm, namaMapel) {
+        return String(kelasNorm || '').trim().toLowerCase() + '||' + String(namaMapel || '').trim().toLowerCase();
+    }
+
+    function getMasterMapelForUjianForm() {
+        if (typeof appState === 'undefined') return [];
+        return (appState.adminAllMasterMapel && appState.adminAllMasterMapel.length > 0)
+            ? appState.adminAllMasterMapel
+            : (appState.guruSemuaMapel || []);
+    }
+
+    function populateFormUjianMultiKelasOptions() {
+        let sel = document.getElementById('inputFormMultiKelasFilter');
+        if (!sel) return;
+        let prev = sel.value || 'Semua Kelas';
+        let html = '';
+        FORM_UJIAN_KELAS_OPTIONS.forEach(function (opt) {
+            html += '<option value="' + escapeHtml(opt.value) + '">' + escapeHtml(opt.label) + '</option>';
+        });
+        sel.innerHTML = html;
+        let exists = FORM_UJIAN_KELAS_OPTIONS.some(function (o) { return o.value === prev; });
+        sel.value = exists ? prev : 'Semua Kelas';
+    }
+
+    function renderFormUjianMultiMapelChecklist() {
+        if (typeof appState === 'undefined') return;
+        let container = document.getElementById('formUjianMapelChecklist');
+        if (!container) return;
+
+        let filterKelasEl = document.getElementById('inputFormMultiKelasFilter');
+        let searchEl = document.getElementById('inputSearchFormMapelMulti');
+        let filterKelas = filterKelasEl ? (filterKelasEl.value || 'Semua Kelas').trim() : 'Semua Kelas';
+        let filterKelasLow = filterKelas.toLowerCase();
+        let q = searchEl ? (searchEl.value || '').trim().toLowerCase() : '';
+
+        let filtered = getMasterMapelForUjianForm().filter(function (m) {
+            let mKelasNorm = normalizeTingkatKelasFrontend(m.Tingkat_Kelas);
+            if (filterKelasLow !== 'semua kelas' && mKelasNorm.toLowerCase() !== filterKelasLow) {
+                return false;
+            }
+            if (q) {
+                let mName = String(m.Nama_Mapel || '').toLowerCase();
+                let mGuru = String(m.Nama_Guru || '').toLowerCase();
+                let mTok = String(m.Token_Mapel || '').toLowerCase();
+                if (mName.indexOf(q) === -1 && mGuru.indexOf(q) === -1 && mTok.indexOf(q) === -1 && mKelasNorm.toLowerCase().indexOf(q) === -1) {
+                    return false;
+                }
+            }
+            return true;
+        });
+
+        filtered.sort(function (a, b) {
+            let ka = getKelasSortOrderFrontend(a.Tingkat_Kelas);
+            let kb = getKelasSortOrderFrontend(b.Tingkat_Kelas);
+            if (ka !== kb) return ka - kb;
+            return String(a.Nama_Mapel || '').localeCompare(String(b.Nama_Mapel || ''));
+        });
+
+        appState.formUjianVisibleItems = filtered;
+
+        if (filtered.length === 0) {
+            container.innerHTML = '<div class="py-5 text-center text-xs text-slate-400">Belum ada mata pelajaran yang cocok atau terdaftar.</div>';
+            updateFormUjianMultiSelectionUI();
+            return;
+        }
+
+        if (!appState.formUjianSelectedKeys) appState.formUjianSelectedKeys = {};
+        let selectedMap = appState.formUjianSelectedKeys;
+        let html = '';
+        let lastKelasHeader = '';
+        filtered.forEach(function (m, idx) {
+            let mKelasNorm = normalizeTingkatKelasFrontend(m.Tingkat_Kelas) || 'Semua Kelas';
+            let tokenVal = String(m.Token_Mapel || '').trim().toUpperCase();
+            let key = buildFormUjianMapelKey(mKelasNorm, m.Nama_Mapel);
+            let conflictExam = getScheduledExamConflictForForm(m.Nama_Mapel, mKelasNorm, '');
+            if (conflictExam && selectedMap[key]) {
+                delete selectedMap[key];
+            }
+            let isChecked = (!conflictExam && !!selectedMap[key]);
+
+            if (mKelasNorm !== lastKelasHeader) {
+                lastKelasHeader = mKelasNorm;
+                html += '<div class="px-2.5 pt-2 pb-1 text-[10px] font-extrabold text-[#3B9A9C] uppercase tracking-wider">' + escapeHtml(mKelasNorm) + '</div>';
+            }
+
+            let activeRowCls = conflictExam
+                ? 'bg-slate-100/80 border-slate-200/80 opacity-75 cursor-not-allowed'
+                : (isChecked ? 'bg-[#EBF6F6]/80 border-[#3B9A9C]/40 cursor-pointer' : 'bg-white border-slate-100 hover:border-slate-200 cursor-pointer');
+            html += '<label class="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border transition-colors ' + activeRowCls + '">';
+            html += '<div class="flex items-center gap-2.5 min-w-0">';
+            html += '<input type="checkbox" ' + (conflictExam ? 'disabled ' : (isChecked ? 'checked ' : '')) + 'onchange="onToggleFormUjianMapelCheckbox(this, ' + idx + ')" class="w-4 h-4 accent-[#3B9A9C] rounded shrink-0 ' + (conflictExam ? 'cursor-not-allowed' : 'cursor-pointer') + '">';
+            html += '<div class="min-w-0">';
+            html += '<div class="text-xs font-bold text-slate-800 truncate">' + escapeHtml(m.Nama_Mapel) + '</div>';
+            if (m.Nama_Guru) {
+                html += '<div class="text-[10px] text-slate-400 truncate">' + escapeHtml(m.Nama_Guru) + '</div>';
+            }
+            html += '</div></div>';
+            html += '<div class="flex items-center gap-1.5 shrink-0">';
+            if (conflictExam) {
+                html += '<span class="text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full" title="Sudah terjadwal: ' + escapeHtml(conflictExam.Nama_Ujian || conflictExam.ID_Ujian) + '">Sudah Ada (' + escapeHtml(conflictExam.ID_Ujian) + ')</span>';
+            }
+            html += '<span class="text-[10px] font-bold text-[#3B9A9C] bg-[#EBF6F6] px-2 py-0.5 rounded-full">' + escapeHtml(mKelasNorm) + '</span>';
+            html += '<span class="font-mono text-[10px] font-extrabold text-slate-700 bg-slate-100 px-2 py-0.5 rounded-md">' + escapeHtml(tokenVal || '-') + '</span>';
+            html += '</div></label>';
+        });
+
+        container.innerHTML = html;
+        updateFormUjianMultiSelectionUI();
+    }
+
+    function onToggleFormUjianMapelCheckbox(checkboxEl, visibleIdx) {
+        if (typeof appState === 'undefined') return;
+        let item = (appState.formUjianVisibleItems || [])[visibleIdx];
+        if (!item) return;
+        if (!appState.formUjianSelectedKeys) appState.formUjianSelectedKeys = {};
+
+        let mKelasNorm = normalizeTingkatKelasFrontend(item.Tingkat_Kelas) || 'Semua Kelas';
+        let key = buildFormUjianMapelKey(mKelasNorm, item.Nama_Mapel);
+        let conflictExam = getScheduledExamConflictForForm(item.Nama_Mapel, mKelasNorm, '');
+        if (conflictExam) {
+            if (checkboxEl) checkboxEl.checked = false;
+            delete appState.formUjianSelectedKeys[key];
+            updateFormUjianMultiSelectionUI();
+            showAlert('Jadwal Sudah Ada', 'Mata pelajaran "' + item.Nama_Mapel + '" (' + mKelasNorm + ') sudah memiliki jadwal ujian (' + conflictExam.ID_Ujian + ').', true);
+            return;
+        }
+
+        if (checkboxEl && checkboxEl.checked) {
+            appState.formUjianSelectedKeys[key] = {
+                Mata_Pelajaran: String(item.Nama_Mapel || '').trim(),
+                Tingkat_Kelas: mKelasNorm,
+                Token_Mapel: String(item.Token_Mapel || '').trim().toUpperCase()
+            };
+        } else {
+            delete appState.formUjianSelectedKeys[key];
+        }
+
+        let rowLabel = checkboxEl ? checkboxEl.closest('label') : null;
+        if (rowLabel) {
+            if (checkboxEl.checked) {
+                rowLabel.classList.remove('bg-white', 'border-slate-100', 'hover:border-slate-200');
+                rowLabel.classList.add('bg-[#EBF6F6]/80', 'border-[#3B9A9C]/40');
+            } else {
+                rowLabel.classList.add('bg-white', 'border-slate-100', 'hover:border-slate-200');
+                rowLabel.classList.remove('bg-[#EBF6F6]/80', 'border-[#3B9A9C]/40');
+            }
+        }
+        updateFormUjianMultiSelectionUI();
+    }
+
+    function setAllFormUjianMapelCheckboxes(shouldSelect) {
+        if (typeof appState === 'undefined') return;
+        if (!appState.formUjianSelectedKeys) appState.formUjianSelectedKeys = {};
+        if (shouldSelect) {
+            (appState.formUjianVisibleItems || []).forEach(function (item) {
+                let mKelasNorm = normalizeTingkatKelasFrontend(item.Tingkat_Kelas) || 'Semua Kelas';
+                if (getScheduledExamConflictForForm(item.Nama_Mapel, mKelasNorm, '')) {
+                    return;
+                }
+                let key = buildFormUjianMapelKey(mKelasNorm, item.Nama_Mapel);
+                appState.formUjianSelectedKeys[key] = {
+                    Mata_Pelajaran: String(item.Nama_Mapel || '').trim(),
+                    Tingkat_Kelas: mKelasNorm,
+                    Token_Mapel: String(item.Token_Mapel || '').trim().toUpperCase()
+                };
+            });
+        } else {
+            appState.formUjianSelectedKeys = {};
+        }
+        renderFormUjianMultiMapelChecklist();
+    }
+
+    function updateFormUjianMultiSelectionUI() {
+        if (typeof appState === 'undefined') return;
+        let count = Object.keys(appState.formUjianSelectedKeys || {}).length;
+        let badge = document.getElementById('formUjianSelectedCountBadge');
+        if (badge) {
+            badge.innerText = count + ' Dipilih';
+            badge.className = count > 0
+                ? 'text-[10px] font-extrabold text-white bg-[#3B9A9C] px-2 py-0.5 rounded-full'
+                : 'text-[10px] font-extrabold text-[#3B9A9C] bg-[#EBF6F6] px-2 py-0.5 rounded-full';
+        }
+        updateFormUjianSubmitButtonLabel();
+    }
+
+    function updateFormUjianSubmitButtonLabel() {
+        let btn = document.getElementById('btnSubmitFormUjian');
+        if (!btn) return;
+        if (btn.disabled && (!appState || !appState.formUjianHasSingleConflict)) return;
+        if (typeof appState !== 'undefined' && appState.formUjianIsMultiMode) {
+            let count = Object.keys(appState.formUjianSelectedKeys || {}).length;
+            btn.innerText = count > 0 ? ('Simpan (' + count + ' Jadwal)') : 'Simpan Jadwal Ujian';
+        } else {
+            btn.innerText = 'Simpan Jadwal Ujian';
+        }
+    }
+
+    function populateFormUjianKelasOptions(selectedKelas, filterQuery) {
+        let sel = document.getElementById('inputFormKelas');
+        if (!sel) return;
+        let q = (filterQuery || '').trim().toLowerCase();
+        let currentTarget = selectedKelas || sel.value || 'Semua Kelas';
+
+        let matchedOptions = FORM_UJIAN_KELAS_OPTIONS.filter(function (opt) {
+            if (!q) return true;
+            return opt.value.toLowerCase().indexOf(q) !== -1 || opt.label.toLowerCase().indexOf(q) !== -1;
+        });
+
+        if (matchedOptions.length === 0) {
+            matchedOptions = FORM_UJIAN_KELAS_OPTIONS;
+        }
+
+        let html = '';
+        matchedOptions.forEach(function (opt) {
+            html += '<option value="' + escapeHtml(opt.value) + '">' + escapeHtml(opt.label) + '</option>';
+        });
+        sel.innerHTML = html;
+
+        let exists = matchedOptions.some(function (o) { return o.value === currentTarget; });
+        sel.value = exists ? currentTarget : matchedOptions[0].value;
+    }
+
+    function onFormUjianKelasChange() {
+        let currentMapel = document.getElementById('inputFormMapel').value;
+        populateFormUjianMapelOptions(currentMapel, '');
+        onFormUjianMapelChange();
+    }
+
+    function populateFormUjianMapelOptions(selectedMapel, filterQuery) {
+        if (typeof appState === 'undefined') return;
+        let selMapel = document.getElementById('inputFormMapel');
+        if (!selMapel) return;
+
+        let targetKelas = (document.getElementById('inputFormKelas').value || 'Semua Kelas').trim();
+        let targetKelasLow = targetKelas.toLowerCase();
+        let q = (filterQuery || '').trim().toLowerCase();
+        let sourceMapel = getMasterMapelForUjianForm();
+
+        let filtered = sourceMapel.filter(function (m) {
+            let mKelasNorm = normalizeTingkatKelasFrontend(m.Tingkat_Kelas);
+            let matchKelas = (targetKelasLow === 'semua kelas') || (mKelasNorm.toLowerCase() === targetKelasLow);
+            if (!matchKelas) return false;
+
+            if (q) {
+                let mName = (m.Nama_Mapel || '').toLowerCase();
+                let mGuru = (m.Nama_Guru || '').toLowerCase();
+                let mTok = (m.Token_Mapel || '').toLowerCase();
+                if (mName.indexOf(q) === -1 && mGuru.indexOf(q) === -1 && mTok.indexOf(q) === -1 && mKelasNorm.toLowerCase().indexOf(q) === -1) {
+                    return false;
+                }
+            }
+            return true;
+        });
+
+        filtered.sort(function (a, b) {
+            let ka = getKelasSortOrderFrontend(a.Tingkat_Kelas);
+            let kb = getKelasSortOrderFrontend(b.Tingkat_Kelas);
+            if (ka !== kb) return ka - kb;
+            return String(a.Nama_Mapel || '').localeCompare(String(b.Nama_Mapel || ''));
+        });
+
+        let html = '<option value="">-- Pilih Mata Pelajaran (' + filtered.length + ') --</option>';
+        filtered.forEach(function (m) {
+            let mKelasNorm = normalizeTingkatKelasFrontend(m.Tingkat_Kelas);
+            let tokenVal = String(m.Token_Mapel || '').trim().toUpperCase();
+            let label = m.Nama_Mapel + ' (' + mKelasNorm + ' • Token: ' + tokenVal + ')';
+            html += '<option value="' + escapeHtml(m.Nama_Mapel) + '" data-token="' + escapeHtml(tokenVal) + '" data-kelas="' + escapeHtml(mKelasNorm) + '">' + escapeHtml(label) + '</option>';
+        });
+
+        if (filtered.length === 0) {
+            html = '<option value="">-- Belum ada mapel terdaftar di kelas ini --</option>';
+        }
+
+        selMapel.innerHTML = html;
+
+        if (selectedMapel) {
+            let targetLow = selectedMapel.trim().toLowerCase();
+            for (let i = 0; i < selMapel.options.length; i++) {
+                let opt = selMapel.options[i];
+                if (opt.value && opt.value.trim().toLowerCase() === targetLow) {
+                    let optKelas = (opt.getAttribute('data-kelas') || '').toLowerCase();
+                    if (targetKelasLow === 'semua kelas' || optKelas === targetKelasLow) {
+                        selMapel.selectedIndex = i;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    function onFormUjianMapelChange() {
+        let selMapel = document.getElementById('inputFormMapel');
+        let tokenInp = document.getElementById('inputFormToken');
+        let tokenDisplay = document.getElementById('formUjianSingleTokenDisplay');
+        if (!selMapel || !tokenInp) return;
+
+        let selectedOpt = selMapel.options[selMapel.selectedIndex];
+        if (selectedOpt && selectedOpt.value) {
+            let autoToken = (selectedOpt.getAttribute('data-token') || '').trim().toUpperCase();
+            let optKelas = (selectedOpt.getAttribute('data-kelas') || '').trim();
+            tokenInp.value = autoToken;
+            if (tokenDisplay) tokenDisplay.innerText = autoToken || '-';
+
+            let kelasSel = document.getElementById('inputFormKelas');
+            if (kelasSel && kelasSel.value === 'Semua Kelas' && optKelas) {
+                populateFormUjianKelasOptions(optKelas, '');
+                populateFormUjianMapelOptions(selectedOpt.value, '');
+            }
+        } else {
+            tokenInp.value = '';
+            if (tokenDisplay) tokenDisplay.innerText = '-';
+        }
+        updateFormUjianSingleConflictNotice();
+    }
+
+    function onFormUjianTanggalChange() {
+        let tglVal = (document.getElementById('inputFormTanggalUjian').value || '').trim();
+        let hariInp = document.getElementById('inputFormHariUjian');
+        let badgeEl = document.getElementById('formUjianHariBadge');
+        let indoDay = tglVal ? (getIndonesianDayNameFrontend(tglVal) || '') : '';
+        if (hariInp) hariInp.value = indoDay;
+        if (badgeEl) badgeEl.innerText = indoDay || 'Otomatis';
+    }
+
+    function syncDurasiFromJamUjian() {
+        let jm = (document.getElementById('inputFormJamMulai').value || '').trim();
+        let js = (document.getElementById('inputFormJamSelesai').value || '').trim();
+        let durasiInp = document.getElementById('inputFormDurasi');
+        if (!jm || !js || !durasiInp) return;
+
+        let pStart = jm.split(':');
+        let pEnd = js.split(':');
+        if (pStart.length === 2 && pEnd.length === 2) {
+            let startMins = (parseInt(pStart[0], 10) * 60) + parseInt(pStart[1], 10);
+            let endMins = (parseInt(pEnd[0], 10) * 60) + parseInt(pEnd[1], 10);
+            let diff = endMins - startMins;
+            if (diff >= 5) {
+                durasiInp.value = String(diff);
+            }
+        }
+    }
+
+    function bukaFormUjian(editUjianObj) {
+        if (typeof appState === 'undefined') return;
+        let isEditMode = !!(editUjianObj && editUjianObj.ID_Ujian);
+        let isGuruWorkspace = !!(appState.currentUser && appState.currentUser.role === 'guru' && appState.guruSelectedMapelObj);
+        let isMultiMode = (!isEditMode && !isGuruWorkspace);
+        appState.formUjianIsMultiMode = isMultiMode;
+        appState.formUjianHasSingleConflict = false;
+
+        let submitBtn = document.getElementById('btnSubmitFormUjian');
+        if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.classList.remove('opacity-50', 'cursor-not-allowed');
+        }
+        let conflictNoticeEl = document.getElementById('formUjianSingleConflictNotice');
+        if (conflictNoticeEl) {
+            conflictNoticeEl.innerText = '';
+            conflictNoticeEl.classList.add('hide');
+        }
+
+        document.getElementById('modalFormUjianTitle').innerText = isEditMode ? 'Edit Jadwal Ujian' : 'Buat Jadwal Ujian Baru';
+        let subtitleEl = document.getElementById('modalFormUjianSubtitle');
+        if (subtitleEl) {
+            subtitleEl.innerText = isMultiMode
+                ? 'Pilih 1 atau banyak mapel per kelas; hari & token terisi otomatis.'
+                : 'Atur mapel, tanggal & jam ujian; hari & token otomatis mengikuti mapel.';
+        }
+
+        document.getElementById('formUjianAdminMultiSection').classList.toggle('hide', !isMultiMode);
+        document.getElementById('formUjianSingleSection').classList.toggle('hide', isMultiMode);
+
+        document.getElementById('inputFormIdUjian').value = isEditMode ? editUjianObj.ID_Ujian : '';
+        document.getElementById('inputFormNamaUjian').value = isEditMode ? editUjianObj.Nama_Ujian : '';
+
+        let defaultTgl = (isEditMode && editUjianObj.Tanggal_Ujian && editUjianObj.Tanggal_Ujian !== '-')
+            ? (normalizeDateInputValueFrontend(editUjianObj.Tanggal_Ujian) || new Date().toISOString().slice(0, 10))
+            : new Date().toISOString().slice(0, 10);
+        document.getElementById('inputFormTanggalUjian').value = defaultTgl;
+        onFormUjianTanggalChange();
+
+        let jamMulaiDefault = '08:00';
+        let jamSelesaiDefault = '09:00';
+        if (isEditMode && editUjianObj.Waktu_Ujian && editUjianObj.Waktu_Ujian !== '-') {
+            let wParts = editUjianObj.Waktu_Ujian.split('-');
+            if (wParts[0]) jamMulaiDefault = normalizeTimeInputValueFrontend(wParts[0], '08:00');
+            if (wParts[1]) jamSelesaiDefault = normalizeTimeInputValueFrontend(wParts[1], '09:00');
+        }
+        document.getElementById('inputFormJamMulai').value = jamMulaiDefault;
+        document.getElementById('inputFormJamSelesai').value = jamSelesaiDefault;
+        document.getElementById('inputFormDurasi').value = isEditMode ? editUjianObj.Durasi_Menit : '60';
+        document.getElementById('inputFormStatus').value = isEditMode ? editUjianObj.Status_Aktif : 'Aktif';
+
+        if (isMultiMode) {
+            appState.formUjianSelectedKeys = {};
+            populateFormUjianMultiKelasOptions();
+            let searchMultiEl = document.getElementById('inputSearchFormMapelMulti');
+            if (searchMultiEl) searchMultiEl.value = '';
+            renderFormUjianMultiMapelChecklist();
+        } else {
+            let defaultKelas = isEditMode
+                ? (editUjianObj.Tingkat_Kelas || 'Semua Kelas')
+                : (isGuruWorkspace ? appState.guruSelectedMapelObj.Tingkat_Kelas : 'Semua Kelas');
+            let defaultMapel = isEditMode
+                ? (editUjianObj.Mata_Pelajaran || '')
+                : (isGuruWorkspace ? appState.guruSelectedMapelObj.Nama_Mapel : '');
+
+            populateFormUjianKelasOptions(defaultKelas, '');
+            let selKelas = document.getElementById('inputFormKelas');
+            let selMapel = document.getElementById('inputFormMapel');
+            selKelas.disabled = !!isGuruWorkspace;
+            selMapel.disabled = !!isGuruWorkspace;
+
+            populateFormUjianMapelOptions(defaultMapel, '');
+            onFormUjianMapelChange();
+            if (isEditMode && editUjianObj.Kode_Token && !document.getElementById('inputFormToken').value) {
+                document.getElementById('inputFormToken').value = editUjianObj.Kode_Token;
+                let tokenDisplay = document.getElementById('formUjianSingleTokenDisplay');
+                if (tokenDisplay) tokenDisplay.innerText = editUjianObj.Kode_Token;
+            }
+            updateFormUjianSingleConflictNotice();
+        }
+
+        updateFormUjianSubmitButtonLabel();
+        document.getElementById('modalFormUjian').classList.remove('hide');
+
+        ensureMasterMapelForUjianForm(function () {
+            if (appState.formUjianIsMultiMode) {
+                renderFormUjianMultiMapelChecklist();
+            } else {
+                let targetMapel = isEditMode
+                    ? (editUjianObj.Mata_Pelajaran || '')
+                    : (isGuruWorkspace ? appState.guruSelectedMapelObj.Nama_Mapel : document.getElementById('inputFormMapel').value);
+                populateFormUjianMapelOptions(targetMapel, '');
+                onFormUjianMapelChange();
+                if (isEditMode && editUjianObj.Kode_Token && !document.getElementById('inputFormToken').value) {
+                    document.getElementById('inputFormToken').value = editUjianObj.Kode_Token;
+                    let tokenDisplay = document.getElementById('formUjianSingleTokenDisplay');
+                    if (tokenDisplay) tokenDisplay.innerText = editUjianObj.Kode_Token;
+                }
+                updateFormUjianSingleConflictNotice();
+            }
+        });
+
+        ensureAllExistingUjianForForm(function () {
+            if (appState.formUjianIsMultiMode) {
+                renderFormUjianMultiMapelChecklist();
+            } else {
+                updateFormUjianSingleConflictNotice();
+            }
+        });
+    }
+
+    function editUjianById(idUjian) {
+        if (typeof appState === 'undefined') return;
+        let item = appState.guruRawData.find(u => u.ID_Ujian === idUjian);
+        if (item) bukaFormUjian(item);
+    }
+
+    function tutupFormUjian() {
+        let el = document.getElementById('modalFormUjian');
+        if (el) el.classList.add('hide');
+        if (typeof appState !== 'undefined') appState.formUjianHasSingleConflict = false;
+        let noticeEl = document.getElementById('formUjianSingleConflictNotice');
+        if (noticeEl) {
+            noticeEl.innerText = '';
+            noticeEl.classList.add('hide');
+        }
+        let btn = document.getElementById('btnSubmitFormUjian');
+        if (btn) {
+            btn.disabled = false;
+            btn.classList.remove('opacity-50', 'cursor-not-allowed');
+        }
+    }
+
+    function submitFormUjian() {
+        if (typeof appState === 'undefined' || typeof api === 'undefined') return;
+        let namaUjian = document.getElementById('inputFormNamaUjian').value.trim();
+        let tanggalVal = document.getElementById('inputFormTanggalUjian').value.trim();
+        let hariVal = document.getElementById('inputFormHariUjian').value.trim() || getIndonesianDayNameFrontend(tanggalVal) || '-';
+        let jamMulai = document.getElementById('inputFormJamMulai').value.trim();
+        let jamSelesai = document.getElementById('inputFormJamSelesai').value.trim();
+        let durasiVal = document.getElementById('inputFormDurasi').value;
+        let statusVal = document.getElementById('inputFormStatus').value;
+
+        if (!namaUjian || !tanggalVal || !jamMulai || !jamSelesai) {
+            return showAlert('Jadwal Belum Lengkap', 'Nama Ujian, Tanggal Ujian, Jam Mulai, dan Jam Selesai wajib diisi!', true);
+        }
+
+        let pStart = jamMulai.split(':');
+        let pEnd = jamSelesai.split(':');
+        if (pStart.length === 2 && pEnd.length === 2) {
+            let sMin = (parseInt(pStart[0], 10) * 60) + parseInt(pStart[1], 10);
+            let eMin = (parseInt(pEnd[0], 10) * 60) + parseInt(pEnd[1], 10);
+            if (eMin <= sMin) {
+                return showAlert('Jam Tidak Valid', 'Jam Selesai harus lebih besar dari Jam Mulai!', true);
+            }
+        }
+
+        let waktuCombined = jamMulai + ' - ' + jamSelesai;
+        let btn = document.getElementById('btnSubmitFormUjian');
+
+        if (appState.formUjianIsMultiMode) {
+            let selectedKeys = appState.formUjianSelectedKeys || {};
+            let items = [];
+            Object.keys(selectedKeys).forEach(function (k) {
+                let entry = selectedKeys[k];
+                if (!entry) return;
+                if (getScheduledExamConflictForForm(entry.Mata_Pelajaran, entry.Tingkat_Kelas, '')) {
+                    return;
+                }
+                items.push({
+                    Mata_Pelajaran: entry.Mata_Pelajaran,
+                    Tingkat_Kelas: entry.Tingkat_Kelas
+                });
+            });
+            if (items.length === 0) {
+                return showAlert('Pilih Mata Pelajaran', 'Centang minimal 1 mata pelajaran yang belum memiliki jadwal ujian!', true);
+            }
+
+            let origText = btn.innerText;
+            btn.innerHTML = '<i class="fas fa-spinner fa-spin mr-1"></i>Menyimpan ' + items.length + ' Jadwal...';
+            btn.disabled = true;
+
+            let batchPayload = {
+                Nama_Ujian: namaUjian,
+                Items: items,
+                Tanggal_Ujian: tanggalVal,
+                Hari_Ujian: hariVal,
+                Jam_Mulai: jamMulai,
+                Jam_Selesai: jamSelesai,
+                Waktu_Ujian: waktuCombined,
+                Durasi_Menit: durasiVal,
+                Status_Aktif: statusVal
+            };
+
+            api.withSuccessHandler(function (response) {
+                btn.disabled = false;
+                btn.innerText = origText;
+                let res = JSON.parse(response);
+                if (res.status === 'success') {
+                    tutupFormUjian();
+                    if (res.serverTimeWib) syncServerTimeWib(res.serverTimeWib);
+                    let createdList = Array.isArray(res.data) ? res.data : [];
+                    if (createdList.length > 0) {
+                        for (let i = createdList.length - 1; i >= 0; i--) {
+                            let cItem = createdList[i];
+                            let existIdx = (appState.guruRawData || []).findIndex(function (u) { return u.ID_Ujian === cItem.ID_Ujian; });
+                            if (existIdx > -1) appState.guruRawData[existIdx] = cItem;
+                            else appState.guruRawData.unshift(cItem);
+                        }
+                        if (appState.adminUjianPagination) {
+                            appState.adminUjianPagination.totalItems = (appState.adminUjianPagination.totalItems || 0) + createdList.length;
+                        }
+                        syncAllExistingUjianCacheAfterChange(createdList, '');
+                    }
+                    invalidateClientCache('adminUjian|');
+                    invalidateClientCache('guruUjian|');
+                    invalidateClientCache('adminSummary|');
+                    invalidateClientCache('siswaUjian|');
+                    invalidateClientCache('adminAllUjianForCheck');
+                    renderAdminUjianRows();
+                    showAlert('Tersimpan', res.message, false);
+                } else {
+                    showAlert('Gagal', res.message, true);
+                }
+            }).withFailureHandler(function (err) {
+                btn.disabled = false;
+                btn.innerText = origText;
+                showAlert('Gagal Menyimpan', (err && err.message) ? err.message : 'Terjadi kesalahan koneksi ke server.', true);
+            }).simpanBatchDataUjian(JSON.stringify(batchPayload));
+            return;
+        }
+
+        let selMapel = document.getElementById('inputFormMapel');
+        let mapelVal = selMapel ? selMapel.value.trim() : '';
+        let kelasVal = document.getElementById('inputFormKelas').value;
+        let tokenVal = document.getElementById('inputFormToken').value.trim().toUpperCase();
+        let idUjianVal = (document.getElementById('inputFormIdUjian').value || '').trim();
+
+        if (!mapelVal) {
+            return showAlert('Pilih Mata Pelajaran', 'Silakan pilih Mata Pelajaran yang sudah terdaftar terlebih dahulu!', true);
+        }
+        if (!tokenVal) {
+            return showAlert('Token Mapel Kosong', 'Mata pelajaran yang dipilih belum memiliki Token Mapel. Pastikan mapel sudah terdaftar di menu Mata Pelajaran!', true);
+        }
+
+        let singleConflict = getScheduledExamConflictForForm(mapelVal, kelasVal, idUjianVal);
+        if (singleConflict) {
+            updateFormUjianSingleConflictNotice();
+            return showAlert('Jadwal Ujian Sudah Ada', 'Mata pelajaran "' + mapelVal + '" (' + (singleConflict.Tingkat_Kelas || kelasVal) + ') sudah memiliki jadwal ujian (' + singleConflict.ID_Ujian + '). Tidak bisa membuat double ujian!', true);
+        }
+
+        let payload = {
+            ID_Ujian: idUjianVal,
+            Nama_Ujian: namaUjian,
+            Mata_Pelajaran: mapelVal,
+            Tingkat_Kelas: kelasVal,
+            Kode_Token: tokenVal,
+            Durasi_Menit: durasiVal,
+            Status_Aktif: statusVal,
+            Hari_Ujian: hariVal,
+            Tanggal_Ujian: tanggalVal,
+            Jam_Mulai: jamMulai,
+            Jam_Selesai: jamSelesai,
+            Waktu_Ujian: waktuCombined
+        };
+
+        let origText = btn.innerText;
+        btn.innerHTML = '<i class="fas fa-spinner fa-spin mr-1"></i>Menyimpan...';
+        btn.disabled = true;
+
+        api.withSuccessHandler(function (response) {
+            btn.disabled = false;
+            btn.innerText = origText;
+            let res = JSON.parse(response);
+            if (res.status === 'success') {
+                tutupFormUjian();
+                if (res.serverTimeWib) syncServerTimeWib(res.serverTimeWib);
+                if (res.data) {
+                    let idx = (appState.guruRawData || []).findIndex(u => u.ID_Ujian === res.data.ID_Ujian);
+                    if (idx > -1) appState.guruRawData[idx] = res.data;
+                    else {
+                        appState.guruRawData.unshift(res.data);
+                        if (appState.adminUjianPagination) {
+                            appState.adminUjianPagination.totalItems = (appState.adminUjianPagination.totalItems || 0) + 1;
+                        }
+                    }
+                    syncAllExistingUjianCacheAfterChange([res.data], '');
+                }
+                invalidateClientCache('adminUjian|');
+                invalidateClientCache('guruUjian|');
+                invalidateClientCache('adminSummary|');
+                invalidateClientCache('siswaUjian|');
+                invalidateClientCache('adminAllUjianForCheck');
+                if (appState.currentUser && appState.currentUser.role === 'admin') {
+                    renderAdminUjianRows();
+                } else if (appState.guruActiveStep === 'workspace' && typeof renderGuruWorkspaceUjianRows === 'function') {
+                    renderGuruWorkspaceUjianRows();
+                }
+                showAlert('Tersimpan', res.message, false);
+            } else {
+                showAlert('Gagal', res.message, true);
+            }
+        }).withFailureHandler(function (err) {
+            btn.disabled = false;
+            btn.innerText = origText;
+            showAlert('Gagal Menyimpan', (err && err.message) ? err.message : 'Terjadi kesalahan koneksi ke server.', true);
+        }).simpanDataUjian(JSON.stringify(payload));
+    }
+
+    function bukaFormSoal(editSoalObj) {
+        if (typeof appState === 'undefined') return;
+        let isGuruWorkspace = (appState.currentUser && appState.currentUser.role === 'guru' && appState.guruSelectedMapelObj);
+        document.getElementById('modalFormSoalTitle').innerText = editSoalObj ? 'Edit Butir Soal' : 'Tambah Soal Baru';
+        document.getElementById('inputFormIdSoal').value = editSoalObj ? editSoalObj.ID_Soal : '';
+        document.getElementById('inputSoalMapel').value = editSoalObj ? editSoalObj.Mata_Pelajaran : (isGuruWorkspace ? appState.guruSelectedMapelObj.Nama_Mapel : '');
+        document.getElementById('inputSoalKelas').value = editSoalObj
+            ? normalizeTingkatKelasFrontend(editSoalObj.Tingkat_Kelas)
+            : (isGuruWorkspace
+                ? normalizeTingkatKelasFrontend(appState.guruSelectedMapelObj.Tingkat_Kelas)
+                : (appState.adminSelectedSoalKelas && appState.adminSelectedSoalKelas !== 'ALL' ? appState.adminSelectedSoalKelas : ''));
+
+        document.getElementById('inputSoalMapel').readOnly = !!isGuruWorkspace;
+        document.getElementById('inputSoalKelas').readOnly = !!isGuruWorkspace;
+
+        document.getElementById('inputSoalTipe').value = editSoalObj ? editSoalObj.Tipe_Soal : 'PG';
+        document.getElementById('inputSoalPertanyaan').value = editSoalObj ? editSoalObj.Pertanyaan : '';
+
+        let existingGambar = editSoalObj ? (editSoalObj.Gambar_URL || '').trim() : '';
+        let fileInp = document.getElementById('inputSoalGambarFile');
+        if (fileInp) fileInp.value = '';
+        appState.isUploadingSoalImage = false;
+        if (existingGambar) {
+            document.getElementById('inputSoalGambar').value = existingGambar;
+            showUploadGambarSoalPreview(existingGambar, 'Gambar Soal Terlampir');
+        } else {
+            hapusGambarSoalTerpilih();
+        }
+
+        document.getElementById('inputSoalA').value = editSoalObj ? editSoalObj.Opsi_A : '';
+        document.getElementById('inputSoalB').value = editSoalObj ? editSoalObj.Opsi_B : '';
+        document.getElementById('inputSoalC').value = editSoalObj ? editSoalObj.Opsi_C : '';
+        document.getElementById('inputSoalD').value = editSoalObj ? editSoalObj.Opsi_D : '';
+        document.getElementById('inputSoalE').value = editSoalObj ? editSoalObj.Opsi_E : '';
+        document.getElementById('inputSoalKunci').value = editSoalObj ? editSoalObj.Kunci_Jawaban : '';
+        toggleTipeSoal();
+        document.getElementById('modalFormSoal').classList.remove('hide');
+    }
+
+    function editSoalById(idSoal, mapel, kelas) {
+        if (typeof appState === 'undefined') return;
+        let cleanMapel = (mapel || '').trim().toLowerCase();
+        let cleanKelas = normalizeTingkatKelasFrontend(kelas).toLowerCase();
+        let item = null;
+
+        if (cleanMapel && cleanKelas) {
+            item = appState.guruRawSoal.find(function (s) {
+                return s.ID_Soal === idSoal &&
+                    (s.Mata_Pelajaran || '').trim().toLowerCase() === cleanMapel &&
+                    normalizeTingkatKelasFrontend(s.Tingkat_Kelas).toLowerCase() === cleanKelas;
+            });
+        }
+        if (!item) {
+            item = appState.guruRawSoal.find(s => s.ID_Soal === idSoal);
+        }
+        if (item) bukaFormSoal(item);
+    }
+
+    function tutupFormSoal() {
+        let el = document.getElementById('modalFormSoal');
+        if (el) el.classList.add('hide');
+    }
+
+    function toggleTipeSoal() {
+        let tipe = document.getElementById('inputSoalTipe').value;
+        let areaPG = document.getElementById('areaFormPG');
+        let reqFields = document.querySelectorAll('.req-pg');
+        if (tipe === 'Esai') {
+            areaPG.classList.add('hide');
+            reqFields.forEach(f => f.required = false);
+        } else {
+            areaPG.classList.remove('hide');
+            reqFields.forEach(f => f.required = true);
+        }
+    }
+
+    function triggerPilihFileGambarSoal() {
+        if (typeof appState !== 'undefined' && appState.isUploadingSoalImage) return;
+        let fileInp = document.getElementById('inputSoalGambarFile');
+        if (fileInp) fileInp.click();
+    }
+
+    function handlePilihFileGambarSoal(inputEl) {
+        if (!inputEl || !inputEl.files || !inputEl.files[0]) return;
+        if (typeof appState === 'undefined' || typeof api === 'undefined') return;
+        let file = inputEl.files[0];
+
+        if (!file.type || file.type.indexOf('image/') !== 0) {
+            inputEl.value = '';
+            return showAlert('Format File Tidak Didukung', 'Silakan pilih file foto/gambar (JPG, PNG, atau WEBP) dari galeri HP maupun laptop.', true);
+        }
+
+        if (file.size > 15 * 1024 * 1024) {
+            inputEl.value = '';
+            return showAlert('Ukuran Foto Terlalu Besar', 'Ukuran foto maksimal 15 MB. Silakan pilih foto dengan ukuran lebih kecil.', true);
+        }
+
+        appState.isUploadingSoalImage = true;
+        document.getElementById('areaUploadGambarEmpty').classList.add('hide');
+        document.getElementById('areaUploadGambarPreview').classList.add('hide');
+        document.getElementById('areaUploadGambarLoading').classList.remove('hide');
+        let loadingTxtEl = document.getElementById('uploadGambarLoadingText');
+        if (loadingTxtEl) loadingTxtEl.innerText = 'Mengompresi & mengunggah foto...';
+
+        let btnSimpan = document.getElementById('btnSubmitFormSoal');
+        if (btnSimpan) btnSimpan.disabled = true;
+
+        let mapelVal = (document.getElementById('inputSoalMapel').value || 'Soal').trim();
+        let kelasVal = (document.getElementById('inputSoalKelas').value || '').trim();
+
+        function selesaiUploadSukses(imageUrl, labelFile) {
+            appState.isUploadingSoalImage = false;
+            if (btnSimpan) btnSimpan.disabled = false;
+            document.getElementById('areaUploadGambarLoading').classList.add('hide');
+            document.getElementById('inputSoalGambar').value = imageUrl;
+            showUploadGambarSoalPreview(imageUrl, labelFile);
+        }
+
+        function selesaiUploadGagal(pesanError) {
+            appState.isUploadingSoalImage = false;
+            if (btnSimpan) btnSimpan.disabled = false;
+            document.getElementById('areaUploadGambarLoading').classList.add('hide');
+            let prevVal = document.getElementById('inputSoalGambar').value;
+            if (prevVal) {
+                showUploadGambarSoalPreview(prevVal, 'Gambar Soal Terlampir');
+            } else {
+                document.getElementById('areaUploadGambarEmpty').classList.remove('hide');
+            }
+            inputEl.value = '';
+            showAlert('Gagal Mengunggah Foto', pesanError, true);
+        }
+
+        compressImageFileToBase64(file, 1280, 0.82).then(function (compressed) {
+            let uploadPayload = {
+                base64Data: compressed.dataUrl,
+                mimeType: compressed.mimeType,
+                fileName: file.name || 'foto_soal.jpg',
+                mapel: mapelVal,
+                kelas: kelasVal
+            };
+
+            api.withSuccessHandler(function (response) {
+                try {
+                    let res = JSON.parse(response);
+                    if (res.status === 'success' && res.data && res.data.imageUrl) {
+                        selesaiUploadSukses(res.data.imageUrl, file.name || res.data.fileName || 'Foto Soal');
+                    } else if (res.status === 'fallback_compress') {
+                        if (loadingTxtEl) loadingTxtEl.innerText = 'Mengoptimalkan foto untuk penyimpanan langsung...';
+                        compressImageFileToInlineLimit(file).then(function (inlineDataUrl) {
+                            selesaiUploadSukses(inlineDataUrl, file.name || 'Foto Soal');
+                        }).catch(function (compErr) {
+                            selesaiUploadGagal(compErr && compErr.message ? compErr.message : 'Gagal mengoptimalkan foto.');
+                        });
+                    } else {
+                        selesaiUploadGagal(res.message || 'Gagal mengunggah gambar.');
+                    }
+                } catch (e) {
+                    selesaiUploadGagal('Respons server tidak valid saat mengunggah foto.');
+                }
+            }).withFailureHandler(function (err) {
+                selesaiUploadGagal(err && err.message ? err.message : 'Koneksi terputus saat mengunggah foto.');
+            }).uploadGambarSoalDrive(JSON.stringify(uploadPayload));
+        }).catch(function (err) {
+            selesaiUploadGagal(err && err.message ? err.message : 'Gagal membaca file foto dari perangkat.');
+        });
+    }
+
+    function compressImageFileToBase64(file, maxDim = 1280, quality = 0.82) {
+        return new Promise(function (resolve, reject) {
+            let reader = new FileReader();
+            reader.onload = function (ev) {
+                let rawDataUrl = ev.target.result;
+                let img = new Image();
+                img.onload = function () {
+                    let w = img.width;
+                    let h = img.height;
+                    if (w > maxDim || h > maxDim) {
+                        if (w >= h) {
+                            h = Math.round((h * maxDim) / w);
+                            w = maxDim;
+                        } else {
+                            w = Math.round((w * maxDim) / h);
+                            h = maxDim;
+                        }
+                    }
+                    let canvas = document.createElement('canvas');
+                    canvas.width = w;
+                    canvas.height = h;
+                    let ctx = canvas.getContext('2d');
+                    ctx.fillStyle = '#FFFFFF';
+                    ctx.fillRect(0, 0, w, h);
+                    ctx.drawImage(img, 0, 0, w, h);
+
+                    let outputMime = (file.type === 'image/png') ? 'image/png' : 'image/jpeg';
+                    let compressedUrl = canvas.toDataURL(outputMime, quality);
+                    if (compressedUrl.length > rawDataUrl.length && rawDataUrl.length < 1500000) {
+                        resolve({ dataUrl: rawDataUrl, mimeType: file.type || outputMime });
+                    } else {
+                        resolve({ dataUrl: compressedUrl, mimeType: outputMime });
+                    }
+                };
+                img.onerror = function () {
+                    reject(new Error('File gambar tidak dapat dibaca atau rusak.'));
+                };
+                img.src = rawDataUrl;
+            };
+            reader.onerror = function () {
+                reject(new Error('Gagal membaca file dari penyimpanan perangkat.'));
+            };
+            reader.readAsDataURL(file);
+        });
+    }
+
+    function compressImageFileToInlineLimit(file) {
+        return new Promise(function (resolve, reject) {
+            let reader = new FileReader();
+            reader.onload = function (ev) {
+                let img = new Image();
+                img.onload = function () {
+                    let steps = [
+                        { maxDim: 720, quality: 0.72 },
+                        { maxDim: 560, quality: 0.65 },
+                        { maxDim: 440, quality: 0.58 },
+                        { maxDim: 340, quality: 0.50 }
+                    ];
+                    for (let i = 0; i < steps.length; i++) {
+                        let step = steps[i];
+                        let w = img.width;
+                        let h = img.height;
+                        if (w > step.maxDim || h > step.maxDim) {
+                            if (w >= h) {
+                                h = Math.round((h * step.maxDim) / w);
+                                w = step.maxDim;
+                            } else {
+                                w = Math.round((w * step.maxDim) / h);
+                                h = step.maxDim;
+                            }
+                        }
+                        let canvas = document.createElement('canvas');
+                        canvas.width = w;
+                        canvas.height = h;
+                        let ctx = canvas.getContext('2d');
+                        ctx.fillStyle = '#FFFFFF';
+                        ctx.fillRect(0, 0, w, h);
+                        ctx.drawImage(img, 0, 0, w, h);
+                        let candidateUrl = canvas.toDataURL('image/jpeg', step.quality);
+                        if (candidateUrl.length <= 47500) {
+                            return resolve(candidateUrl);
+                        }
+                    }
+                    reject(new Error('Foto terlalu detail untuk penyimpanan langsung. Silakan gunakan foto yang lebih sederhana atau aktifkan izin Google Drive.'));
+                };
+                img.onerror = function () {
+                    reject(new Error('File gambar tidak dapat dibaca.'));
+                };
+                img.src = ev.target.result;
+            };
+            reader.onerror = function () {
+                reject(new Error('Gagal membaca file gambar.'));
+            };
+            reader.readAsDataURL(file);
+        });
+    }
+
+    function showUploadGambarSoalPreview(imageUrl, labelText) {
+        let cleanUrl = normalizeDriveImageDisplayUrl(imageUrl);
+        document.getElementById('areaUploadGambarEmpty').classList.add('hide');
+        document.getElementById('areaUploadGambarLoading').classList.add('hide');
+        document.getElementById('areaUploadGambarPreview').classList.remove('hide');
+        let imgEl = document.getElementById('previewSoalGambarImg');
+        if (imgEl) imgEl.src = cleanUrl;
+        let nameEl = document.getElementById('previewSoalGambarName');
+        if (nameEl) nameEl.innerText = labelText || 'Foto Soal Terlampir';
+    }
+
+    function hapusGambarSoalTerpilih() {
+        document.getElementById('inputSoalGambar').value = '';
+        let fileInp = document.getElementById('inputSoalGambarFile');
+        if (fileInp) fileInp.value = '';
+        let imgEl = document.getElementById('previewSoalGambarImg');
+        if (imgEl) imgEl.src = '';
+        document.getElementById('areaUploadGambarPreview').classList.add('hide');
+        document.getElementById('areaUploadGambarLoading').classList.add('hide');
+        document.getElementById('areaUploadGambarEmpty').classList.remove('hide');
+    }
+
+    function submitFormSoal() {
+        if (typeof appState === 'undefined' || typeof api === 'undefined') return;
+        if (appState.isUploadingSoalImage) {
+            return showAlert('Sedang Mengunggah Foto', 'Mohon tunggu proses unggah foto soal selesai sebelum menyimpan soal.', true);
+        }
+
+        let isEditMode = document.getElementById('inputFormIdSoal').value.trim() !== '';
+        let payload = {
+            ID_Soal: document.getElementById('inputFormIdSoal').value,
+            Mata_Pelajaran: document.getElementById('inputSoalMapel').value.trim(),
+            Tingkat_Kelas: normalizeTingkatKelasFrontend(document.getElementById('inputSoalKelas').value),
+            Tipe_Soal: document.getElementById('inputSoalTipe').value,
+            Pertanyaan: document.getElementById('inputSoalPertanyaan').value.trim(),
+            Gambar_URL: document.getElementById('inputSoalGambar').value.trim(),
+            Opsi_A: document.getElementById('inputSoalA').value.trim(),
+            Opsi_B: document.getElementById('inputSoalB').value.trim(),
+            Opsi_C: document.getElementById('inputSoalC').value.trim(),
+            Opsi_D: document.getElementById('inputSoalD').value.trim(),
+            Opsi_E: document.getElementById('inputSoalE').value.trim(),
+            Kunci_Jawaban: document.getElementById('inputSoalKunci').value,
+            ID_Guru: (appState.currentUser && appState.currentUser.role === 'guru') ? appState.currentUser.idAkun : '',
+            Nama_Guru: (appState.currentUser && appState.currentUser.role === 'guru') ? appState.currentUser.nama : ''
+        };
+
+        let btn = document.getElementById('btnSubmitFormSoal');
+        let origText = btn.innerText;
+        btn.innerHTML = '<i class="fas fa-spinner fa-spin mr-1"></i>Menyimpan...';
+        btn.disabled = true;
+
+        api.withSuccessHandler(function (response) {
+            btn.innerText = origText; btn.disabled = false;
+            let res = JSON.parse(response);
+            if (res.status === 'success') {
+                tutupFormSoal();
+                if (res.data) {
+                    if (isEditMode) {
+                        let idx = (appState.guruRawSoal || []).findIndex(function (s) {
+                            return s.ID_Soal === res.data.ID_Soal &&
+                                (s.Mata_Pelajaran || '').trim().toLowerCase() === (res.data.Mata_Pelajaran || '').trim().toLowerCase() &&
+                                normalizeTingkatKelasFrontend(s.Tingkat_Kelas).toLowerCase() === normalizeTingkatKelasFrontend(res.data.Tingkat_Kelas).toLowerCase();
+                        });
+                        if (idx === -1) {
+                            idx = (appState.guruRawSoal || []).findIndex(s => s.ID_Soal === res.data.ID_Soal);
+                        }
+                        if (idx > -1) appState.guruRawSoal[idx] = res.data;
+                        else appState.guruRawSoal.push(res.data);
+                    } else {
+                        appState.guruRawSoal.push(res.data);
+                        if (appState.adminSoalPagination) {
+                            appState.adminSoalPagination.totalItems = (appState.adminSoalPagination.totalItems || 0) + 1;
+                        }
+                        if (appState.guruWsSoalPagination) {
+                            appState.guruWsSoalPagination.totalItems = (appState.guruWsSoalPagination.totalItems || 0) + 1;
+                        }
+                    }
+                }
+                invalidateClientCache('adminSoal|');
+                invalidateClientCache('guruSoal|');
+                invalidateClientCache('adminMapel|');
+                invalidateClientCache('adminSummary|');
+                invalidateClientCache('guruMaster|');
+                if (appState.currentUser && appState.currentUser.role === 'admin') {
+                    renderAdminSoalRows();
+                } else if (appState.guruActiveStep === 'workspace' && typeof renderGuruWorkspaceSoalRows === 'function') {
+                    renderGuruWorkspaceSoalRows();
+                }
+                showAlert('Tersimpan', res.message, false);
+            } else {
+                showAlert('Gagal', res.message, true);
+            }
+        }).simpanDataSoal(JSON.stringify(payload));
+    }
+</script>

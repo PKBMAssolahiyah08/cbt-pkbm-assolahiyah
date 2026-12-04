@@ -1,0 +1,116 @@
+<style>
+    @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700&display=swap');
+
+    body {
+        font-family: 'Plus Jakarta Sans', 'Inter', sans-serif;
+        background-color: #F4F8F8;
+        color: #1E293B;
+    }
+
+    .hide {
+        display: none !important;
+    }
+
+    /* Palet Warna Utama Referensi (Teal #3B9A9C & Putih Bersih) */
+    .bg-teal-primary {
+        background-color: #3B9A9C;
+    }
+
+    .bg-teal-dark {
+        background-color: #2E7D7F;
+    }
+
+    .bg-teal-soft {
+        background-color: #EBF6F6;
+    }
+
+    .text-teal-primary {
+        color: #3B9A9C;
+    }
+
+    .border-teal-primary {
+        border-color: #3B9A9C;
+    }
+
+    .bg-teal-clean {
+        background-color: #F4F8F8;
+    }
+
+    .study-card-shadow {
+        box-shadow: 0 8px 24px -4px rgba(15, 23, 42, 0.06), 0 2px 6px -1px rgba(15, 23, 42, 0.04);
+    }
+
+    .glass-panel {
+        background: rgba(255, 255, 255, 0.96);
+        backdrop-filter: blur(10px);
+    }
+
+    .custom-scroll::-webkit-scrollbar {
+        width: 6px;
+        height: 6px;
+    }
+
+    .custom-scroll::-webkit-scrollbar-thumb {
+        background-color: #CBD5E1;
+        border-radius: 10px;
+    }
+
+    /* Exam Grid Colors */
+    .btn-grid-answered {
+        background-color: #10B981;
+        color: white;
+        border-color: #10B981;
+    }
+
+    .btn-grid-flagged {
+        background-color: #F59E0B;
+        color: white;
+        border-color: #F59E0B;
+    }
+
+    .btn-grid-unanswered {
+        background-color: #E2E8F0;
+        color: #475569;
+        border-color: #CBD5E1;
+    }
+
+    .btn-grid-active {
+        border: 2px solid #3B9A9C !important;
+        transform: scale(1.05);
+    }
+
+    /* Penguncian Layar Ujian (Header Tetap Terkunci & Area Soal Scrollable Saat Keyboard Aktif) */
+    html.exam-lock-active,
+    body.exam-lock-active {
+        overscroll-behavior: none !important;
+        overscroll-behavior-y: none !important;
+        overflow: hidden !important;
+        position: fixed !important;
+        inset: 0 !important;
+        width: 100% !important;
+        height: 100% !important;
+    }
+
+    .exam-viewport-locked {
+        position: fixed !important;
+        top: 0;
+        left: 0 !important;
+        right: 0 !important;
+        width: 100% !important;
+        height: 100dvh;
+        min-height: 0 !important;
+        z-index: 40 !important;
+        overflow: hidden !important;
+        display: flex !important;
+        flex-direction: column !important;
+        overscroll-behavior: none !important;
+    }
+
+    .exam-scroll-body {
+        flex: 1 1 0% !important;
+        min-height: 0 !important;
+        overflow-y: auto !important;
+        overscroll-behavior-y: contain !important;
+        -webkit-overflow-scrolling: touch;
+    }
+</style>
