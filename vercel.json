@@ -6,6 +6,9 @@
   "functions": {
     "api/gas.js": {
       "maxDuration": 60
+    },
+    "api/drive-audio.js": {
+      "maxDuration": 30
     }
   },
   "headers": [

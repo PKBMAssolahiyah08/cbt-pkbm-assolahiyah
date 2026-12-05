@@ -370,6 +370,8 @@
     let activeViolationVibrateTimer = null;
     let activeViolationStrobeTimer = null;
     let isViolationAlarmLockedActive = false;
+    let preloadedViolationCustomAudioMap = {};
+    let preloadedViolationCustomCallbacks = {};
 
     function notifyAndroidBridgeExamLock(isLocked) {
         try {
@@ -548,6 +550,16 @@
                 window.speechSynthesis.getVoices();
             }
         } catch (e) { }
+
+        try {
+            if (typeof appState !== 'undefined' && appState.systemSettings) {
+                let jenisSet = String(appState.systemSettings.Jenis_Suara_Pelanggaran || '').trim().toLowerCase();
+                let customSet = String(appState.systemSettings.Audio_Kustom_Pelanggaran || '').trim();
+                if (jenisSet === 'custom' && customSet) {
+                    preloadViolationCustomAudio(customSet);
+                }
+            }
+        } catch (e) { }
     }
 
     function stopViolationOscillatorsOnly() {
@@ -610,16 +622,129 @@
         } catch (e) { }
     }
 
-    function normalizeDriveAudioStreamUrl(rawUrl) {
+    function extractGoogleDriveFileId(rawUrl) {
         let clean = String(rawUrl || '').trim();
         if (!clean) return '';
         let m1 = clean.match(/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/);
-        if (m1 && m1[1]) return 'https://docs.google.com/uc?export=open&id=' + m1[1];
+        if (m1 && m1[1]) return m1[1];
         let m2 = clean.match(/[?&]id=([a-zA-Z0-9_-]+)/);
         if (m2 && m2[1] && clean.indexOf('google.com') !== -1) {
-            return 'https://docs.google.com/uc?export=open&id=' + m2[1];
+            return m2[1];
+        }
+        return '';
+    }
+
+    function normalizeDriveAudioStreamUrl(rawUrl) {
+        let clean = String(rawUrl || '').trim();
+        if (!clean) return '';
+        if (clean.indexOf('data:') === 0 || clean.indexOf('blob:') === 0 || clean.indexOf('/api/') === 0) {
+            return clean;
+        }
+        let fileId = extractGoogleDriveFileId(clean);
+        if (fileId) {
+            let extEndpoint = (typeof resolveExternalGasEndpoint === 'function') ? resolveExternalGasEndpoint() : null;
+            if (extEndpoint && extEndpoint.mode === 'proxy') {
+                return '/api/drive-audio?id=' + encodeURIComponent(fileId);
+            }
+            return 'https://docs.google.com/uc?export=open&id=' + encodeURIComponent(fileId);
         }
         return clean;
+    }
+
+    function preloadViolationCustomAudio(rawUrl, onReadyCb) {
+        let key = String(rawUrl || '').trim();
+        if (!key) return;
+
+        if (key.indexOf('data:') === 0 || key.indexOf('blob:') === 0) {
+            preloadedViolationCustomAudioMap[key] = key;
+            if (typeof onReadyCb === 'function') onReadyCb(key);
+            return;
+        }
+
+        if (preloadedViolationCustomAudioMap[key]) {
+            if (typeof onReadyCb === 'function') onReadyCb(preloadedViolationCustomAudioMap[key]);
+            return;
+        }
+
+        if (typeof onReadyCb === 'function') {
+            if (!preloadedViolationCustomCallbacks[key]) preloadedViolationCustomCallbacks[key] = [];
+            preloadedViolationCustomCallbacks[key].push(onReadyCb);
+        }
+
+        if (preloadedViolationCustomCallbacks[key] && preloadedViolationCustomCallbacks[key]._inFlight) {
+            return;
+        }
+        if (!preloadedViolationCustomCallbacks[key]) {
+            preloadedViolationCustomCallbacks[key] = [];
+        }
+        preloadedViolationCustomCallbacks[key]._inFlight = true;
+
+        function finishPreload(resolvedUrl) {
+            let cbs = preloadedViolationCustomCallbacks[key] || [];
+            delete preloadedViolationCustomCallbacks[key];
+            if (resolvedUrl) {
+                preloadedViolationCustomAudioMap[key] = resolvedUrl;
+                cbs.forEach(function (fn) {
+                    try { fn(resolvedUrl); } catch (e) { }
+                });
+            }
+        }
+
+        let fileId = extractGoogleDriveFileId(key);
+        let streamUrl = normalizeDriveAudioStreamUrl(key);
+
+        function loadViaGasApiFallback() {
+            if (!fileId || typeof api === 'undefined') {
+                finishPreload('');
+                return;
+            }
+            api.withSuccessHandler(function (resp) {
+                try {
+                    let parsed = JSON.parse(resp);
+                    if (parsed && parsed.status === 'success' && parsed.dataUrl) {
+                        finishPreload(parsed.dataUrl);
+                        return;
+                    }
+                } catch (e) { }
+                finishPreload('');
+            }).withFailureHandler(function () {
+                finishPreload('');
+            }).getCustomViolationAudioData(fileId);
+        }
+
+        if (streamUrl.indexOf('/api/drive-audio') === 0 && typeof fetch === 'function') {
+            fetch(streamUrl, { method: 'GET', credentials: 'same-origin' })
+                .then(function (resp) {
+                    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+                    let ct = String(resp.headers.get('content-type') || '').toLowerCase();
+                    if (ct.indexOf('text/html') !== -1 || ct.indexOf('application/json') !== -1) {
+                        throw new Error('Non-audio response');
+                    }
+                    return resp.blob();
+                })
+                .then(function (blob) {
+                    if (!blob || blob.size <= 0) throw new Error('Empty audio blob');
+                    if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+                        finishPreload(URL.createObjectURL(blob));
+                        return;
+                    }
+                    let fr = new FileReader();
+                    fr.onload = function () { finishPreload(fr.result || streamUrl); };
+                    fr.onerror = function () { loadViaGasApiFallback(); };
+                    fr.readAsDataURL(blob);
+                })
+                .catch(function () {
+                    loadViaGasApiFallback();
+                });
+            return;
+        }
+
+        if (fileId) {
+            loadViaGasApiFallback();
+            return;
+        }
+
+        finishPreload('');
     }
 
     function playAttentionChimeSynthesizer(boostLevel = 4.5) {
@@ -824,12 +949,14 @@
 
             if (jenis === 'custom' && customUrl) {
                 try {
-                    let streamUrl = normalizeDriveAudioStreamUrl(customUrl);
+                    let cachedReadyUrl = preloadedViolationCustomAudioMap[customUrl] || '';
+                    let streamUrl = cachedReadyUrl || normalizeDriveAudioStreamUrl(customUrl);
                     let audioEl = new Audio(streamUrl);
                     audioEl.volume = 1.0;
                     audioEl.muted = false;
                     audioEl.loop = !!loopUntilAck;
                     activeViolationAudioEl = audioEl;
+                    let hasRetriedPreload = false;
 
                     // Kunci agar volume pemutar tidak bisa dikecilkan atau di-mute oleh kontrol media
                     audioEl.addEventListener('volumechange', function () {
@@ -841,16 +968,16 @@
                         }
                     });
 
-                    // Paksa lanjutkan pemutaran apabila di-pause dari notifikasi/tombol headset selama alarm terkunci
+                    // Paksa lanjutkan pemutaran apabila di-pause dari notifikasi/tombol headset saat halaman aktif
                     audioEl.addEventListener('pause', function () {
-                        if (isViolationAlarmLockedActive && activeViolationAudioEl === audioEl) {
-                            audioEl.play().catch(function () {
-                                playSirineSynthesizer(3.2);
-                            });
+                        let isTabVisible = (typeof document === 'undefined' || !document.hidden);
+                        if (isViolationAlarmLockedActive && activeViolationAudioEl === audioEl && isTabVisible) {
+                            audioEl.play().catch(function () { });
                         }
                     });
 
-                    if (streamUrl.indexOf('data:') === 0) {
+                    let isSameOriginSrc = (streamUrl.indexOf('data:') === 0 || streamUrl.indexOf('blob:') === 0 || streamUrl.charAt(0) === '/');
+                    if (isSameOriginSrc) {
                         try {
                             let ctx = getViolationWebAudioContext();
                             if (ctx && typeof ctx.createMediaElementSource === 'function') {
@@ -860,17 +987,55 @@
                                 activeViolationMediaSource = mediaSrc;
                             }
                         } catch (boostErr) { }
-                    } else {
-                        playAttentionChimeSynthesizer(4.2);
+                    }
+
+                    function fallbackRecoverOrSirine() {
+                        if (activeViolationAudioEl !== audioEl) return;
+                        if (!cachedReadyUrl && !hasRetriedPreload) {
+                            hasRetriedPreload = true;
+                            preloadViolationCustomAudio(customUrl, function (recoveredUrl) {
+                                if (!recoveredUrl || activeViolationAudioEl !== audioEl) {
+                                    playSirineSynthesizer(3.2);
+                                    return;
+                                }
+                                try {
+                                    audioEl.src = recoveredUrl;
+                                    audioEl.volume = 1.0;
+                                    audioEl.muted = false;
+                                    audioEl.loop = !!loopUntilAck;
+                                    let p2 = audioEl.play();
+                                    if (p2 && typeof p2.catch === 'function') {
+                                        p2.catch(function () {
+                                            if (typeof document === 'undefined' || !document.hidden) {
+                                                playSirineSynthesizer(3.2);
+                                            }
+                                        });
+                                    }
+                                } catch (swapErr) {
+                                    playSirineSynthesizer(3.2);
+                                }
+                            });
+                            return;
+                        }
+                        playSirineSynthesizer(3.2);
                     }
 
                     audioEl.onerror = function () {
-                        playSirineSynthesizer(3.2);
+                        fallbackRecoverOrSirine();
                     };
+
+                    if (!cachedReadyUrl && streamUrl.indexOf('data:') !== 0) {
+                        preloadViolationCustomAudio(customUrl);
+                    }
+
                     let playPromise = audioEl.play();
                     if (playPromise && typeof playPromise.catch === 'function') {
                         playPromise.catch(function () {
-                            playSirineSynthesizer(3.2);
+                            if (typeof document !== 'undefined' && document.hidden) {
+                                // Browser menahan autoplay saat tab tersembunyi; akan langsung diputar ulang saat siswa kembali
+                                return;
+                            }
+                            fallbackRecoverOrSirine();
                         });
                     }
                     return;
@@ -2488,6 +2653,9 @@
         }
         let modalEl = document.getElementById('modalAlert');
         if (modalEl) modalEl.classList.add('hide');
+        if (typeof notifyExamViolationModalClosed === 'function') {
+            notifyExamViolationModalClosed();
+        }
     }
 
     // ==========================================
@@ -2538,6 +2706,10 @@
                 maintBadge.className = 'bg-slate-100 text-slate-600 px-3 py-0.5 rounded-full text-xs font-bold';
                 maintBadge.innerText = 'Nonaktif';
             }
+        }
+
+        if (String(s.Jenis_Suara_Pelanggaran || '').trim().toLowerCase() === 'custom' && s.Audio_Kustom_Pelanggaran) {
+            preloadViolationCustomAudio(s.Audio_Kustom_Pelanggaran);
         }
     }
 

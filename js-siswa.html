@@ -12,6 +12,28 @@
     let lastContinuousFocusViolationMs = 0;
     let lastResizeViolationMs = 0;
     let lastExamTextInputBlurMs = 0;
+    let isViolationEpisodeActive = false;
+    let violationCooldownUntilMs = 0;
+    let lastViolationResumeAudioMs = 0;
+
+    function isExamViolationModalOpen() {
+        try {
+            let modalEl = document.getElementById('modalAlert');
+            return !!(modalEl && !modalEl.classList.contains('hide'));
+        } catch (e) {
+            return false;
+        }
+    }
+
+    function notifyExamViolationModalClosed() {
+        isViolationEpisodeActive = false;
+        pendingReturnViolationAudio = false;
+        let nowMs = Date.now();
+        violationCooldownUntilMs = Math.max(violationCooldownUntilMs, nowMs + 1600);
+        examFocusGraceUntilMs = Math.max(examFocusGraceUntilMs, nowMs + 1400);
+        lastContinuousFocusViolationMs = nowMs;
+        lastResizeViolationMs = Math.max(lastResizeViolationMs, nowMs);
+    }
 
     // ==========================================
     // 1. PORTAL SISWA (BERANDA, DAFTAR UJIAN & JADWAL TIMELINE)
@@ -653,7 +675,7 @@
             }
         }
 
-        if (triggeredReason && (nowMs - lastResizeViolationMs >= 4000)) {
+        if (triggeredReason && !isViolationEpisodeActive && !isExamViolationModalOpen() && (nowMs - lastResizeViolationMs >= 5000) && (nowMs >= violationCooldownUntilMs)) {
             lastResizeViolationMs = nowMs;
             catatPelanggaran(triggeredReason);
         }
@@ -686,8 +708,14 @@
             syncExamViewportToVisualViewport();
             checkExamFloatingOrSplitScreen();
 
-            if (typeof document.hasFocus === 'function' && !document.hasFocus()) {
-                if (nowMs - lastContinuousFocusViolationMs >= 4000) {
+            if (isViolationEpisodeActive && !isExamViolationModalOpen() && !document.hidden && (typeof document.hasFocus !== 'function' || document.hasFocus())) {
+                if (nowMs - lastViolationTimestamp > 1500) {
+                    isViolationEpisodeActive = false;
+                }
+            }
+
+            if (!isViolationEpisodeActive && !isExamViolationModalOpen() && typeof document.hasFocus === 'function' && !document.hasFocus()) {
+                if ((nowMs - lastContinuousFocusViolationMs >= 4000) && (nowMs >= violationCooldownUntilMs)) {
                     lastContinuousFocusViolationMs = nowMs;
                     pendingReturnViolationAudio = true;
                     catatPelanggaran('Membuka Aplikasi Lain / Mode Mengambang');
@@ -997,6 +1025,9 @@
         appState.cheatCount = 0;
         lastViolationTimestamp = 0;
         pendingReturnViolationAudio = false;
+        isViolationEpisodeActive = false;
+        violationCooldownUntilMs = 0;
+        lastViolationResumeAudioMs = 0;
         appState.timeLeft = (data.sisa_detik !== undefined && data.sisa_detik !== null && !isNaN(parseInt(data.sisa_detik, 10)))
             ? Math.max(10, parseInt(data.sisa_detik, 10))
             : ((parseInt(data.durasi, 10) || 60) * 60);
@@ -1435,6 +1466,9 @@
         stopExamAntiCheatWatchdog();
         releaseExamViewportLock();
         pendingReturnViolationAudio = false;
+        isViolationEpisodeActive = false;
+        violationCooldownUntilMs = 0;
+        lastViolationResumeAudioMs = 0;
         if (typeof stopViolationAlertAudio === 'function') {
             stopViolationAlertAudio();
         }
@@ -1476,10 +1510,22 @@
         if (typeof appState === 'undefined' || !appState.isExamActive) return;
 
         let nowMs = Date.now();
-        if (nowMs - lastViolationTimestamp < 1200) {
+        if (nowMs < examFocusGraceUntilMs) {
             return;
         }
+        if (isViolationEpisodeActive || isExamViolationModalOpen()) {
+            isViolationEpisodeActive = true;
+            return;
+        }
+        if ((nowMs - lastViolationTimestamp < 2500) || (nowMs < violationCooldownUntilMs)) {
+            return;
+        }
+
+        isViolationEpisodeActive = true;
         lastViolationTimestamp = nowMs;
+        violationCooldownUntilMs = nowMs + 2500;
+        lastContinuousFocusViolationMs = nowMs;
+        lastResizeViolationMs = nowMs;
 
         appState.cheatCount++;
         let cheatEl = document.getElementById('cheatCounter');
@@ -1489,7 +1535,7 @@
         if (typeof playViolationAlertAudio === 'function') {
             playViolationAlertAudio(null, true);
         }
-        if (document.hidden) {
+        if (document.hidden || (typeof document.hasFocus === 'function' && !document.hasFocus())) {
             pendingReturnViolationAudio = true;
         }
 
@@ -1566,11 +1612,24 @@
 
     function resumeLockedViolationAudioIfNeeded() {
         if (typeof appState === 'undefined' || !appState.isExamActive) return;
-        if (pendingReturnViolationAudio || (typeof isViolationAlarmLockedActive !== 'undefined' && isViolationAlarmLockedActive)) {
-            pendingReturnViolationAudio = false;
-            if (typeof playViolationAlertAudio === 'function') {
-                playViolationAlertAudio(null, true);
-            }
+        let nowMs = Date.now();
+        if (nowMs - lastViolationResumeAudioMs < 800) return;
+
+        let needsResume = pendingReturnViolationAudio || (typeof isViolationAlarmLockedActive !== 'undefined' && isViolationAlarmLockedActive);
+        if (!needsResume) return;
+
+        let alreadyPlayingCustom = (
+            typeof activeViolationAudioEl !== 'undefined' &&
+            activeViolationAudioEl &&
+            !activeViolationAudioEl.paused &&
+            !activeViolationAudioEl.ended
+        );
+        pendingReturnViolationAudio = false;
+        lastViolationResumeAudioMs = nowMs;
+        if (alreadyPlayingCustom) return;
+
+        if (typeof playViolationAlertAudio === 'function') {
+            playViolationAlertAudio(null, true);
         }
     }
 

@@ -89,6 +89,7 @@ function doPost(e) {
       otorisasiGoogleDrive: otorisasiGoogleDrive,
       uploadGambarSoalDrive: uploadGambarSoalDrive,
       uploadAudioPelanggaranDrive: uploadAudioPelanggaranDrive,
+      getCustomViolationAudioData: getCustomViolationAudioData,
       simpanDataSoal: simpanDataSoal,
       simpanBatchSoalGuru: simpanBatchSoalGuru,
       getSemuaSoal: getSemuaSoal,
@@ -3981,6 +3982,57 @@ function uploadAudioPelanggaranDrive(payloadStr) {
     return JSON.stringify({
       status: 'error',
       message: 'Gagal memproses unggahan audio: ' + e.toString()
+    });
+  }
+}
+
+// Membaca file audio peringatan dari Google Drive sebagai data URL Base64 (fallback bebas blokir CORB/redirect browser)
+function getCustomViolationAudioData(fileUrlOrId) {
+  try {
+    var raw = String(fileUrlOrId || '').trim();
+    if (!raw) {
+      return JSON.stringify({ status: 'error', message: 'ID file audio kosong.' });
+    }
+    var fileId = '';
+    var m1 = raw.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
+    var m2 = raw.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+    if (m1 && m1[1]) fileId = m1[1];
+    else if (m2 && m2[1]) fileId = m2[1];
+    else if (/^[a-zA-Z0-9_-]{10,120}$/.test(raw)) fileId = raw;
+
+    if (!fileId) {
+      return JSON.stringify({ status: 'error', message: 'ID Google Drive audio tidak dikenali.' });
+    }
+
+    var file = DriveApp.getFileById(fileId);
+    var blob = file.getBlob();
+    var bytes = blob.getBytes();
+    if (!bytes || bytes.length === 0) {
+      return JSON.stringify({ status: 'error', message: 'Isi file audio Drive kosong.' });
+    }
+    if (bytes.length > 4 * 1024 * 1024) {
+      return JSON.stringify({ status: 'error', message: 'Ukuran file audio melebihi 4 MB.' });
+    }
+
+    var mimeType = String(blob.getContentType() || '').trim().toLowerCase();
+    if (!mimeType || (mimeType.indexOf('audio/') !== 0 && mimeType !== 'application/ogg')) {
+      var nameLow = String(file.getName() || '').toLowerCase();
+      if (/\.wav$/i.test(nameLow)) mimeType = 'audio/wav';
+      else if (/\.ogg$/i.test(nameLow)) mimeType = 'audio/ogg';
+      else if (/\.m4a$/i.test(nameLow)) mimeType = 'audio/mp4';
+      else mimeType = 'audio/mpeg';
+    }
+
+    var dataUrl = 'data:' + mimeType + ';base64,' + Utilities.base64Encode(bytes);
+    return JSON.stringify({
+      status: 'success',
+      mimeType: mimeType,
+      dataUrl: dataUrl
+    });
+  } catch (e) {
+    return JSON.stringify({
+      status: 'error',
+      message: 'Gagal memuat audio Drive: ' + e.toString()
     });
   }
 }

@@ -2103,6 +2103,9 @@
             let hiddenInp = document.getElementById('setAudioKustomPelanggaran');
             if (hiddenInp) hiddenInp.value = audioUrl;
             showUploadAudioPelanggaranPreview(audioUrl, labelFile);
+            if (typeof preloadViolationCustomAudio === 'function' && audioUrl) {
+                preloadViolationCustomAudio(audioUrl);
+            }
         }
 
         function selesaiUploadAudioGagal(pesanError) {
