@@ -4,7 +4,8 @@
     // =====================================================================
     const DEFAULT_KKM_STANDAR = 70;
     const PERSISTENT_CACHE_PREFIX = 'ZETTBOT_PKBM_CACHE_V2_';
-    const REALTIME_SYNC_INTERVAL_MS = 5000;
+    const LAST_SYNCED_SERVER_SIG_KEY = 'ZETTBOT_PKBM_LAST_SYNC_SIG_V1';
+    const REALTIME_SYNC_INTERVAL_MS = 4000;
     const ACTIVE_SESSION_STORAGE_KEY = 'ZETTBOT_PKBM_ACTIVE_SESSION_V1';
 
     function saveActiveUserSession(userObj) {
@@ -67,6 +68,8 @@
         realtimeSyncInterval: null,
         realtimeSyncInFlight: false,
         lastRealtimeVersions: null,
+        lastRealtimeSettingsVer: null,
+        lastRealtimeTriggerMs: 0,
         isUploadingSoalImage: false,
         isUploadingAudioPelanggaran: false,
         systemSettings: {
@@ -184,6 +187,7 @@
         siswaListTab: 'belum',
         siswaSelectedSubject: '',
         siswaSearchQuery: '',
+        siswaScheduleSelectedDay: '',
         activeExamData: null,
         questions: [],
         currentIndex: 0,
@@ -1151,6 +1155,36 @@
         }
     }
 
+    function readStoredRealtimeVersionSig() {
+        try {
+            return window.localStorage ? (window.localStorage.getItem(LAST_SYNCED_SERVER_SIG_KEY) || '') : '';
+        } catch (e) {
+            return '';
+        }
+    }
+
+    function saveStoredRealtimeVersionSig(sig) {
+        if (!sig) return;
+        try {
+            if (window.localStorage) {
+                window.localStorage.setItem(LAST_SYNCED_SERVER_SIG_KEY, String(sig));
+            }
+        } catch (e) { }
+    }
+
+    function refreshSystemSettingsFromServer() {
+        if (typeof api === 'undefined') return;
+        api.withSuccessHandler(function (response) {
+            try {
+                let res = JSON.parse(response);
+                if (res.status === 'success' && res.data) {
+                    appState.systemSettings = Object.assign({}, appState.systemSettings, res.data);
+                    applySystemSettingsToUI();
+                }
+            } catch (e) { }
+        }).getPengaturanSistem();
+    }
+
     function startRealtimeSyncEngine() {
         stopRealtimeSyncEngine();
         if (!appState.currentUser || appState.isExamActive) return;
@@ -1171,6 +1205,10 @@
         if (document.hidden && !forceImmediate) return;
         if (appState.realtimeSyncInFlight) return;
 
+        let nowMs = Date.now();
+        if (forceImmediate && (nowMs - (appState.lastRealtimeTriggerMs || 0)) < 800) return;
+
+        appState.lastRealtimeTriggerMs = nowMs;
         appState.realtimeSyncInFlight = true;
         let payload = {
             role: appState.currentUser.role || '',
@@ -1185,32 +1223,56 @@
                 if (res.status !== 'success') return;
                 if (res.serverTimeWib) syncServerTimeWib(res.serverTimeWib);
 
+                let completedChanged = false;
                 if (res.completedUjianIds && typeof res.completedUjianIds === 'object') {
-                    appState.completedUjianIds = Object.assign({}, appState.completedUjianIds, res.completedUjianIds);
+                    let prevCompletedJson = JSON.stringify(appState.completedUjianIds || {});
+                    let nextCompleted = Object.assign({}, res.completedUjianIds);
+                    completedChanged = (JSON.stringify(nextCompleted) !== prevCompletedJson);
+                    appState.completedUjianIds = nextCompleted;
                 }
 
                 let prevSig = appState.lastRealtimeVersions;
-                appState.lastRealtimeVersions = res.versionSig || null;
+                let storedSig = readStoredRealtimeVersionSig();
+                let nextSig = res.versionSig || null;
+                let prevSettingsVer = appState.lastRealtimeSettingsVer;
+                let nextSettingsVer = (res.versions && res.versions.settings) ? String(res.versions.settings) : '';
+                let settingsChanged = !!(nextSettingsVer && prevSettingsVer && nextSettingsVer !== prevSettingsVer);
 
-                if (prevSig && res.versionSig && prevSig !== res.versionSig) {
+                appState.lastRealtimeVersions = nextSig;
+                if (nextSettingsVer) appState.lastRealtimeSettingsVer = nextSettingsVer;
+                if (nextSig) saveStoredRealtimeVersionSig(nextSig);
+
+                let hasVersionChanged = false;
+                if (nextSig) {
+                    if (prevSig && prevSig !== nextSig) {
+                        hasVersionChanged = true;
+                    } else if (!prevSig && storedSig && storedSig !== nextSig) {
+                        hasVersionChanged = true;
+                        settingsChanged = true;
+                    }
+                }
+
+                if (settingsChanged) {
+                    refreshSystemSettingsFromServer();
+                }
+
+                if (hasVersionChanged) {
                     invalidateClientCache('');
                     appState.allExistingUjianForCheck = [];
                     if (appState.currentUser.role === 'admin' && typeof forceRefreshAdminActiveView === 'function' && !appState.adminQuickEditExamId) {
                         forceRefreshAdminActiveView(true);
-                    } else if (appState.currentUser.role === 'guru' && typeof fetchGuruMasterData === 'function') {
-                        fetchGuruMasterData(true, true);
-                        if (appState.guruActiveStep === 'workspace' && appState.guruWorkspaceTab === 'nilai' && typeof loadGuruWorkspaceNilai === 'function') {
-                            loadGuruWorkspaceNilai(true, true);
-                        } else if (appState.guruActiveStep === 'workspace' && appState.guruWorkspaceTab === 'ujian' && typeof loadGuruWorkspaceUjian === 'function') {
-                            loadGuruWorkspaceUjian(true, true);
-                        } else if (appState.guruActiveStep === 'workspace' && appState.guruWorkspaceTab === 'soal' && typeof loadGuruWorkspaceSoal === 'function') {
-                            loadGuruWorkspaceSoal(true, true);
-                        } else if (appState.guruActiveStep === 'mapel' && appState.guruKelasSubTab === 'siswa' && typeof fetchGuruKelasSiswa === 'function') {
-                            fetchGuruKelasSiswa(true, true);
+                    } else if (appState.currentUser.role === 'guru') {
+                        if (typeof forceRefreshGuruActiveView === 'function') {
+                            forceRefreshGuruActiveView(true);
+                        } else if (typeof fetchGuruMasterData === 'function') {
+                            fetchGuruMasterData(true, true);
                         }
                     } else if (appState.currentUser.role === 'siswa' && typeof fetchSiswaData === 'function') {
                         fetchSiswaData(true, true);
                     }
+                } else if (completedChanged && appState.currentUser.role === 'siswa') {
+                    if (typeof renderSiswaUjianCards === 'function') renderSiswaUjianCards();
+                    if (typeof renderSiswaScheduleView === 'function') renderSiswaScheduleView();
                 }
             } catch (e) { }
         }).withFailureHandler(function () {
@@ -2523,6 +2585,8 @@
         notifyAndroidBridgeExamLock(false);
         if (typeof cleanupExamPreviewStateAndUI === 'function') cleanupExamPreviewStateAndUI();
         appState.lastRealtimeVersions = null;
+        appState.lastRealtimeSettingsVer = null;
+        appState.siswaScheduleSelectedDay = '';
         appState.adminQuickEditExamId = '';
         appState.allExistingUjianForCheck = [];
         appState.formUjianHasSingleConflict = false;
@@ -2677,6 +2741,15 @@
 
         let authTitleEl = document.getElementById('authHeaderTitle');
         if (authTitleEl) authTitleEl.innerText = 'Asesmen Sumatif ' + schoolName;
+
+        let guruTitleEl = document.getElementById('guruHeaderMainTitle');
+        if (guruTitleEl) guruTitleEl.innerText = schoolName;
+
+        let guruBannerEl = document.getElementById('guruBerandaBannerPill');
+        if (guruBannerEl) guruBannerEl.innerText = 'Portal Pengajar • ' + schoolName;
+
+        let siswaTitleEl = document.getElementById('siswaHeaderMainTitle');
+        if (siswaTitleEl) siswaTitleEl.innerText = schoolName;
 
         let overviewTahunEl = document.getElementById('overviewTahunAjaran');
         if (overviewTahunEl) overviewTahunEl.innerText = tahunAjaran;
@@ -3266,6 +3339,7 @@
                 else if (restoredUser.role === 'guru') switchView('view-guru');
                 else switchView('view-siswa');
                 startRealtimeSyncEngine();
+                runRealtimeSyncTick(true);
             } else {
                 recordAppNavSnapshot({ view: 'view-role' }, true);
             }
@@ -3273,14 +3347,15 @@
             isInitialBootNavSetup = false;
         }
 
-        api.withSuccessHandler(function (response) {
-            try {
-                let res = JSON.parse(response);
-                if (res.status === 'success' && res.data) {
-                    appState.systemSettings = Object.assign({}, appState.systemSettings, res.data);
-                    applySystemSettingsToUI();
-                }
-            } catch (e) { }
-        }).getPengaturanSistem();
+        let triggerImmediateSync = function () {
+            if (typeof appState !== 'undefined' && appState.currentUser && !appState.isExamActive && !document.hidden) {
+                runRealtimeSyncTick(true);
+            }
+        };
+        window.addEventListener('focus', triggerImmediateSync);
+        window.addEventListener('pageshow', triggerImmediateSync);
+        window.addEventListener('online', triggerImmediateSync);
+
+        refreshSystemSettingsFromServer();
     });
 </script>

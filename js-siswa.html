@@ -82,6 +82,7 @@
         appState.siswaSubView = 'home';
         appState.siswaSelectedSubject = '';
         appState.siswaVisibleLimit = 10;
+        appState.siswaScheduleSelectedDay = '';
         renderSiswaSubjectGrid();
         openSiswaSubView('home');
         fetchSiswaData(false);
@@ -132,6 +133,11 @@
             let res = JSON.parse(response);
             if (res.status === 'success') {
                 if (res.serverTimeWib && typeof syncServerTimeWib === 'function') syncServerTimeWib(res.serverTimeWib);
+                let titleEl = document.getElementById('siswaHeaderMainTitle');
+                if (titleEl && appState.systemSettings) titleEl.innerText = appState.systemSettings.Nama_Sekolah || 'PKBM Assolahiyah';
+                let subjectClassBadge = document.getElementById('siswaSubjectClassBadge');
+                if (subjectClassBadge && appState.currentUser) subjectClassBadge.innerText = appState.currentUser.kelas || '';
+
                 setClientCache(cacheKeyUjian, res.data || []);
                 appState.ujianList = res.data || [];
                 if (Array.isArray(res.mapelKelas)) {
@@ -395,22 +401,82 @@
         renderSiswaUjianCards();
     }
 
+    function resolveUjianDayNameFrontend(u) {
+        if (!u) return '';
+        let rawHari = (u.Hari_Ujian && u.Hari_Ujian !== '-') ? String(u.Hari_Ujian).trim() : '';
+        if (rawHari) {
+            let validDays = ['Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu', 'Minggu'];
+            let matchedHari = validDays.find(function (d) {
+                return rawHari.toLowerCase().indexOf(d.toLowerCase()) !== -1;
+            });
+            return matchedHari || rawHari;
+        }
+        let rawTgl = (u.Tanggal_Ujian && u.Tanggal_Ujian !== '-') ? String(u.Tanggal_Ujian).trim() : '';
+        if (!rawTgl) return '';
+        let dmyM = rawTgl.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+        let isoTgl = dmyM
+            ? (dmyM[3] + '-' + String(dmyM[2]).padStart(2, '0') + '-' + String(dmyM[1]).padStart(2, '0'))
+            : rawTgl;
+        return (typeof getIndonesianDayNameFrontend === 'function') ? getIndonesianDayNameFrontend(isoTgl) : '';
+    }
+
+    function selectSiswaScheduleDay(dayName) {
+        if (typeof appState === 'undefined') return;
+        let days = ['Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+        let nowParts = getCurrentWibParts();
+        let defaultDay = days.find(function (d) {
+            return d.toLowerCase() === String(nowParts.dayName || '').toLowerCase();
+        }) || 'ALL';
+        let currentSelected = appState.siswaScheduleSelectedDay || defaultDay;
+
+        if (dayName === 'ALL') {
+            appState.siswaScheduleSelectedDay = 'ALL';
+        } else if (currentSelected !== 'ALL' && currentSelected.toLowerCase() === String(dayName || '').toLowerCase()) {
+            appState.siswaScheduleSelectedDay = 'ALL';
+        } else {
+            appState.siswaScheduleSelectedDay = String(dayName || '');
+        }
+        renderSiswaScheduleView();
+    }
+
     function renderSiswaScheduleView() {
         if (typeof appState === 'undefined') return;
         let stripEl = document.getElementById('siswaScheduleDaysStrip');
         let highlightCard = document.getElementById('siswaHighlightUjianCard');
         let timeline = document.getElementById('siswaTimelineList');
+        let timelineHeading = document.getElementById('siswaScheduleTimelineHeading');
         if (!stripEl || !highlightCard || !timeline) return;
 
         let days = ['Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
         let nowParts = getCurrentWibParts();
-        let activeDayName = nowParts.dayName || days[0];
+        let todayName = String(nowParts.dayName || '');
+        let defaultDay = days.find(function (d) {
+            return d.toLowerCase() === todayName.toLowerCase();
+        }) || 'ALL';
+        let selectedDay = appState.siswaScheduleSelectedDay || defaultDay;
+
         let stripHtml = '';
         days.forEach(function (d) {
-            let active = (d.toLowerCase() === activeDayName.toLowerCase());
-            stripHtml += '<div class="py-2 rounded-xl text-xs font-bold ' + (active ? 'bg-[#3B9A9C] text-white shadow-sm' : 'text-slate-500') + '">' + d.slice(0, 3) + '</div>';
+            let isSelected = (selectedDay !== 'ALL' && d.toLowerCase() === selectedDay.toLowerCase());
+            let isToday = (d.toLowerCase() === todayName.toLowerCase());
+            let btnClass = isSelected
+                ? 'py-2 rounded-xl text-xs font-bold bg-[#3B9A9C] text-white shadow-sm cursor-pointer transition-all'
+                : (isToday
+                    ? 'py-2 rounded-xl text-xs font-bold text-[#3B9A9C] bg-[#EBF6F6]/70 hover:bg-[#EBF6F6] cursor-pointer transition-all'
+                    : 'py-2 rounded-xl text-xs font-bold text-slate-500 hover:bg-slate-50 hover:text-[#3B9A9C] cursor-pointer transition-all');
+            stripHtml += '<button type="button" onclick="selectSiswaScheduleDay(\'' + escapeJsAttr(d) + '\')" class="' + btnClass + '" aria-pressed="' + (isSelected ? 'true' : 'false') + '" title="Filter jadwal hari ' + escapeHtml(d) + '">' + d.slice(0, 3) + '</button>';
         });
         stripEl.innerHTML = stripHtml;
+
+        if (timelineHeading) {
+            if (selectedDay === 'ALL') {
+                timelineHeading.innerText = 'Rangkaian Sesi Ujian Terjadwal (Semua Hari)';
+            } else if (selectedDay.toLowerCase() === todayName.toLowerCase()) {
+                timelineHeading.innerText = 'Rangkaian Sesi Ujian • ' + selectedDay + ' (Hari Ini)';
+            } else {
+                timelineHeading.innerText = 'Rangkaian Sesi Ujian • ' + selectedDay;
+            }
+        }
 
         let firstOpenUjian = appState.ujianList.find(function (u) {
             return !appState.completedUjianIds[u.ID_Ujian] && evaluateJadwalUjianStatusFrontend(u).canStart;
@@ -448,8 +514,23 @@
             timeline.innerHTML = '<p class="text-xs text-slate-400 text-center py-6">Tidak ada rangkaian jadwal ujian.</p>';
             return;
         }
+
+        let filteredSchedule = appState.ujianList.filter(function (u) {
+            if (selectedDay === 'ALL') return true;
+            let ujianDay = resolveUjianDayNameFrontend(u);
+            return ujianDay && ujianDay.toLowerCase() === selectedDay.toLowerCase();
+        });
+
+        if (filteredSchedule.length === 0) {
+            timeline.innerHTML = '<div class="bg-white rounded-2xl p-6 text-center border border-slate-100 study-card-shadow space-y-2">' +
+                '<p class="text-xs font-semibold text-slate-500">Tidak ada sesi ujian terjadwal pada hari ' + escapeHtml(selectedDay) + '.</p>' +
+                '<button type="button" onclick="selectSiswaScheduleDay(\'ALL\')" class="inline-flex items-center px-3.5 py-1.5 rounded-xl bg-[#EBF6F6] text-[#3B9A9C] hover:bg-[#3B9A9C] hover:text-white text-xs font-extrabold transition-colors">Tampilkan Semua Hari</button>' +
+                '</div>';
+            return;
+        }
+
         let tHtml = '';
-        appState.ujianList.forEach(function (u, i) {
+        filteredSchedule.forEach(function (u, i) {
             let isDone = !!appState.completedUjianIds[u.ID_Ujian];
             let schedInfo = evaluateJadwalUjianStatusFrontend(u);
             let jadwalText = formatJadwalUjianDisplay(u);

@@ -72,9 +72,12 @@
         } else if (appState.guruActiveStep === 'paket-kelas') {
             renderGuruPaketKelasCards();
         } else if (appState.guruActiveStep === 'mapel') {
+            syncGuruKelasHeaderStats(appState.guruSelectedKelas);
             renderGuruKelasMapelList();
         } else if (appState.guruActiveStep === 'workspace') {
-            syncGuruWorkspaceAcakSoalUI();
+            syncGuruWorkspaceHeaderFromMapelObj(appState.guruSelectedMapelObj);
+        } else if (appState.guruActiveStep === 'quick' && appState.guruQuickType === 'siswa') {
+            renderGuruQuickContent();
         }
     }
 
@@ -263,13 +266,7 @@
         document.getElementById('guru-step-quick').classList.add('hide');
         document.getElementById('btnGuruBack').classList.remove('hide');
 
-        document.getElementById('guruSelectedKelasPaketTag').innerText = paketNama + ' • Kelompok Kelas Terpilih';
-        document.getElementById('guruSelectedKelasTitle').innerText = kelasName;
-        let siswaCount = appState.guruSiswaSummary[kelasName] || 0;
-        let mapelTotalInClass = appState.guruSemuaMapel.filter(m => (m.Tingkat_Kelas || '').toLowerCase() === kelasName.toLowerCase()).length;
-        document.getElementById('guruSelectedKelasSubtitle').innerText = paketNama + ' • ' + mapelTotalInClass + ' Mata Pelajaran • ' + siswaCount + ' Peserta Didik Terdaftar';
-        document.getElementById('guruKelasTabMapelCount').innerText = mapelTotalInClass;
-        document.getElementById('guruKelasTabSiswaCount').innerText = siswaCount;
+        syncGuruKelasHeaderStats(kelasName, paketNama);
 
         let initialSubTab = appState.guruFromQuickSiswa ? 'siswa' : 'mapel';
         appState.guruFromQuickSiswa = false;
@@ -603,6 +600,27 @@
         }).klaimMapelDenganToken(JSON.stringify(payload));
     }
 
+    function syncGuruKelasHeaderStats(kelasName, paketNamaOpt) {
+        if (typeof appState === 'undefined' || !kelasName) return;
+        let pkt = appState.guruKelompokPaket.find(function (p) { return p.kelas.indexOf(kelasName) !== -1; });
+        let paketNama = paketNamaOpt || (pkt ? pkt.nama : getPaketLabelByKelas(kelasName));
+        let siswaCount = appState.guruSiswaSummary[kelasName] || 0;
+        let mapelTotalInClass = appState.guruSemuaMapel.filter(function (m) {
+            return (m.Tingkat_Kelas || '').toLowerCase() === kelasName.toLowerCase();
+        }).length;
+
+        let tagEl = document.getElementById('guruSelectedKelasPaketTag');
+        if (tagEl) tagEl.innerText = paketNama + ' • Kelompok Kelas Terpilih';
+        let titleEl = document.getElementById('guruSelectedKelasTitle');
+        if (titleEl) titleEl.innerText = kelasName;
+        let subEl = document.getElementById('guruSelectedKelasSubtitle');
+        if (subEl) subEl.innerText = paketNama + ' • ' + mapelTotalInClass + ' Mata Pelajaran • ' + siswaCount + ' Peserta Didik Terdaftar';
+        let tabMapelEl = document.getElementById('guruKelasTabMapelCount');
+        if (tabMapelEl) tabMapelEl.innerText = mapelTotalInClass;
+        let tabSiswaEl = document.getElementById('guruKelasTabSiswaCount');
+        if (tabSiswaEl) tabSiswaEl.innerText = siswaCount;
+    }
+
     function openGuruMapelWorkspace(mapelObj) {
         if (typeof appState === 'undefined') return;
         appState.guruSelectedMapelObj = mapelObj;
@@ -625,13 +643,7 @@
         document.getElementById('guru-step-quick').classList.add('hide');
         document.getElementById('btnGuruBack').classList.remove('hide');
 
-        document.getElementById('guruWorkspaceKelasBadge').innerText = mapelObj.Tingkat_Kelas;
-        document.getElementById('guruWorkspaceKkmBadge').innerText = 'KKM: ' + (mapelObj.KKM || String(DEFAULT_KKM_STANDAR));
-        document.getElementById('guruWorkspaceMapelTitle').innerText = mapelObj.Nama_Mapel;
-        document.getElementById('guruWorkspaceGuruSub').innerText = 'Pengampu: ' + (mapelObj.Nama_Guru || (appState.currentUser ? appState.currentUser.nama : '')) + ' • Kelola Bank Soal & Jadwal Ujian';
-        document.getElementById('guruWorkspaceTokenText').innerText = mapelObj.Token_Mapel;
-
-        syncGuruWorkspaceAcakSoalUI();
+        syncGuruWorkspaceHeaderFromMapelObj(mapelObj);
         switchGuruWorkspaceTab('soal', true);
         if (typeof resetViewportScrollTop === 'function') {
             resetViewportScrollTop();
@@ -644,6 +656,21 @@
                 wsTab: 'soal'
             });
         }
+    }
+
+    function syncGuruWorkspaceHeaderFromMapelObj(mapelObj) {
+        if (typeof appState === 'undefined' || !mapelObj) return;
+        let kelasBadge = document.getElementById('guruWorkspaceKelasBadge');
+        if (kelasBadge) kelasBadge.innerText = mapelObj.Tingkat_Kelas || '-';
+        let kkmBadge = document.getElementById('guruWorkspaceKkmBadge');
+        if (kkmBadge) kkmBadge.innerText = 'KKM: ' + (mapelObj.KKM || String(DEFAULT_KKM_STANDAR));
+        let mapelTitle = document.getElementById('guruWorkspaceMapelTitle');
+        if (mapelTitle) mapelTitle.innerText = mapelObj.Nama_Mapel || '-';
+        let guruSub = document.getElementById('guruWorkspaceGuruSub');
+        if (guruSub) guruSub.innerText = 'Pengampu: ' + (mapelObj.Nama_Guru || (appState.currentUser ? appState.currentUser.nama : '')) + ' • Kelola Bank Soal & Jadwal Ujian';
+        let tokenEl = document.getElementById('guruWorkspaceTokenText');
+        if (tokenEl) tokenEl.innerText = mapelObj.Token_Mapel || '-';
+        syncGuruWorkspaceAcakSoalUI();
     }
 
     function syncGuruWorkspaceAcakSoalUI() {
@@ -2315,6 +2342,47 @@
             } else {
                 lazyArea.classList.add('hide');
             }
+        }
+    }
+
+    function refreshGuruQuickUjianSilent() {
+        if (typeof appState === 'undefined' || typeof api === 'undefined') return;
+        if (appState.guruActiveStep !== 'quick' || appState.guruQuickType !== 'ujian') return;
+        let baseLimit = appState.guruQuickLimit || 15;
+        let loadedCount = Array.isArray(appState.guruQuickItems) ? appState.guruQuickItems.length : 0;
+        let fetchLimit = Math.max(baseLimit, loadedCount);
+        api.withSuccessHandler(function (response) {
+            try {
+                let res = JSON.parse(response);
+                if (res.status === 'success') {
+                    appState.guruQuickItems = res.data || [];
+                    appState.guruQuickPage = Math.max(1, Math.ceil(appState.guruQuickItems.length / baseLimit));
+                    appState.guruQuickPagination = res.pagination || null;
+                    renderGuruQuickContent();
+                }
+            } catch (e) { }
+        }).getSemuaUjian(JSON.stringify({ page: 1, limit: fetchLimit }));
+    }
+
+    function forceRefreshGuruActiveView(silent = true) {
+        if (typeof appState === 'undefined') return;
+        fetchGuruMasterData(true, silent);
+
+        if (appState.guruActiveStep === 'mapel' && appState.guruKelasSubTab === 'siswa' && typeof fetchGuruKelasSiswa === 'function') {
+            fetchGuruKelasSiswa(true, silent);
+        } else if (appState.guruActiveStep === 'workspace') {
+            if (appState.guruWorkspaceTab === 'soal' && typeof loadGuruWorkspaceSoal === 'function') {
+                loadGuruWorkspaceSoal(true, silent);
+            } else if (appState.guruWorkspaceTab === 'ujian' && typeof loadGuruWorkspaceUjian === 'function') {
+                loadGuruWorkspaceUjian(true, silent);
+            } else if (appState.guruWorkspaceTab === 'siswa' && typeof loadGuruWorkspaceSiswa === 'function') {
+                loadGuruWorkspaceSiswa(true, silent);
+            } else if (appState.guruWorkspaceTab === 'nilai' && typeof loadGuruWorkspaceNilai === 'function') {
+                if (typeof populateGuruWorkspaceNilaiUjianOptions === 'function') populateGuruWorkspaceNilaiUjianOptions();
+                loadGuruWorkspaceNilai(true, silent);
+            }
+        } else if (appState.guruActiveStep === 'quick' && appState.guruQuickType === 'ujian') {
+            refreshGuruQuickUjianSilent();
         }
     }
 
