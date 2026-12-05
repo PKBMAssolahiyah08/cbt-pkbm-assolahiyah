@@ -3708,31 +3708,46 @@ function updateWaktuUjianRealtime(payloadStr) {
   }
 }
 
-// Fungsi khusus untuk memicu & memverifikasi izin akses Google Drive (DriveApp) dari editor Apps Script
-function otorisasiGoogleDrive() {
+function ensureDriveFolderByName(folderName) {
+  var folders = DriveApp.getFoldersByName(folderName);
+  if (folders.hasNext()) {
+    return folders.next();
+  }
+  return DriveApp.createFolder(folderName);
+}
+
+// Fungsi khusus untuk memicu & memverifikasi izin baca-tulis penuh Google Drive (DriveApp) dari editor Apps Script
+function otorisasiGoogleDrive(returnJsonOnly) {
   try {
     var ss = SpreadsheetApp.getActiveSpreadsheet();
     var sysConfig = readSystemSettingsMap(ss);
     var schoolClean = (sysConfig.Nama_Sekolah || 'PKBM_Assolahiyah').replace(/[^a-zA-Z0-9_-]/g, '_');
-    var folderName = 'Gambar_Soal_' + schoolClean;
+    var imgFolderName = 'Gambar_Soal_' + schoolClean;
+    var audioFolderName = 'Audio_Pengawas_' + schoolClean;
 
-    var folder = null;
-    var folders = DriveApp.getFoldersByName(folderName);
-    if (folders.hasNext()) {
-      folder = folders.next();
-    } else {
-      folder = DriveApp.createFolder(folderName);
-    }
+    var imgFolder = ensureDriveFolderByName(imgFolderName);
+    var audioFolder = ensureDriveFolderByName(audioFolderName);
 
+    // Uji tulis & hapus file sementara agar yakin scope penuh https://www.googleapis.com/auth/drive benar-benar aktif
+    var probeFile = audioFolder.createFile('__tes_izin_drive_cbt.txt', 'OK', MimeType.PLAIN_TEXT);
+    probeFile.setTrashed(true);
+
+    var okMsg = 'Otorisasi Google Drive BERHASIL! Folder "' + imgFolder.getName() + '" & "' + audioFolder.getName() + '" siap digunakan untuk upload audio & gambar.';
+    Logger.log(okMsg);
     return JSON.stringify({
       status: 'success',
-      message: 'Otorisasi Google Drive berhasil! Folder penyimpanan gambar soal "' + folder.getName() + '" siap digunakan.'
+      message: okMsg
     });
   } catch (e) {
-    return JSON.stringify({
-      status: 'error',
-      message: 'Gagal otorisasi Google Drive: ' + e.toString()
-    });
+    var errMsg = 'GAGAL OTORISASI GOOGLE DRIVE: ' + e.toString() + ' — Pastikan file manifest appsscript.json mencantumkan scope drive, cabut akses lama di myaccount.google.com/permissions bila perlu, lalu saat popup Review Permissions centang SEMUA kotak izin Google Drive.';
+    Logger.log(errMsg);
+    if (returnJsonOnly === true) {
+      return JSON.stringify({
+        status: 'error',
+        message: errMsg
+      });
+    }
+    throw new Error(errMsg);
   }
 }
 
@@ -3798,13 +3813,7 @@ function uploadGambarSoalDrive(payloadStr) {
     var finalFileName = (prefixClean ? prefixClean + '_' : 'SOAL_') + timestampStr + '_' + randSuffix + '.' + ext;
 
     try {
-      var folder = null;
-      var folders = DriveApp.getFoldersByName(folderName);
-      if (folders.hasNext()) {
-        folder = folders.next();
-      } else {
-        folder = DriveApp.createFolder(folderName);
-      }
+      var folder = ensureDriveFolderByName(folderName);
 
       var blob = Utilities.newBlob(bytes, mimeType, finalFileName);
       var file = folder.createFile(blob);
@@ -3862,7 +3871,7 @@ function buildAudioDriveUploadErrorMessage(driveErr) {
   var detail = driveErr ? driveErr.toString() : 'Unknown Drive error';
   var isPermErr = /permission|authoriz|driveapp|access|scope|izin/i.test(detail);
   if (isPermErr) {
-    return 'Izin Google Drive pada Apps Script belum aktif. Jalankan fungsi otorisasiGoogleDrive di editor Apps Script, setujui popup Review Permissions, lalu lakukan Deploy > Kelola deployment > Edit > Versi baru > Deploy. (Detail: ' + detail + ')';
+    return 'Izin Google Drive pada Apps Script belum aktif. Pastikan manifest appsscript.json mencantumkan scope drive, jalankan fungsi otorisasiGoogleDrive di editor Apps Script (centang semua kotak izin Drive), lalu Deploy > Kelola deployment > Edit > Versi baru > Deploy. (Detail: ' + detail + ')';
   }
   return 'Gagal mengunggah audio ke Google Drive (file > 35 KB wajib tersimpan di Drive): ' + detail;
 }
@@ -3925,13 +3934,7 @@ function uploadAudioPelanggaranDrive(payloadStr) {
     var finalFileName = 'Suara_Pengawas_' + timestampStr + '.' + ext;
 
     try {
-      var folder = null;
-      var folders = DriveApp.getFoldersByName(folderName);
-      if (folders.hasNext()) {
-        folder = folders.next();
-      } else {
-        folder = DriveApp.createFolder(folderName);
-      }
+      var folder = ensureDriveFolderByName(folderName);
 
       var blob = Utilities.newBlob(bytes, mimeType, finalFileName);
       var file = folder.createFile(blob);
