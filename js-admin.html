@@ -2123,6 +2123,11 @@
         let reader = new FileReader();
         reader.onload = function (ev) {
             let rawDataUrl = ev.target.result || '';
+            let extEndpoint = (typeof resolveExternalGasEndpoint === 'function') ? resolveExternalGasEndpoint() : null;
+            if (extEndpoint && extEndpoint.mode === 'proxy' && rawDataUrl.length > 4100000) {
+                selesaiUploadAudioGagal('File audio ~' + (file.size / (1024 * 1024)).toFixed(1) + ' MB terlalu besar untuk batas kirim proxy Vercel (maks. ~3 MB setelah konversi Base64). Gunakan file audio di bawah 3 MB atau pangkas durasinya.');
+                return;
+            }
             let uploadPayload = {
                 base64Data: rawDataUrl,
                 mimeType: file.type || 'audio/mpeg',

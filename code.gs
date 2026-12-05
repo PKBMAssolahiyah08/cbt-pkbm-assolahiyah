@@ -3858,6 +3858,15 @@ function uploadGambarSoalDrive(payloadStr) {
   }
 }
 
+function buildAudioDriveUploadErrorMessage(driveErr) {
+  var detail = driveErr ? driveErr.toString() : 'Unknown Drive error';
+  var isPermErr = /permission|authoriz|driveapp|access|scope|izin/i.test(detail);
+  if (isPermErr) {
+    return 'Izin Google Drive pada Apps Script belum aktif. Jalankan fungsi otorisasiGoogleDrive di editor Apps Script, setujui popup Review Permissions, lalu lakukan Deploy > Kelola deployment > Edit > Versi baru > Deploy. (Detail: ' + detail + ')';
+  }
+  return 'Gagal mengunggah audio ke Google Drive (file > 35 KB wajib tersimpan di Drive): ' + detail;
+}
+
 // Unggah File Audio Peringatan Kustom Admin ke Google Drive (dengan fallback inline jika kecil)
 function uploadAudioPelanggaranDrive(payloadStr) {
   try {
@@ -3961,7 +3970,8 @@ function uploadAudioPelanggaranDrive(payloadStr) {
       }
       return JSON.stringify({
         status: 'error',
-        message: 'Izin Google Drive belum aktif untuk file audio besar. Jalankan fungsi otorisasiGoogleDrive di editor Apps Script atau gunakan audio berdurasi pendek (< 35 KB).'
+        driveError: driveErr ? driveErr.toString() : '',
+        message: buildAudioDriveUploadErrorMessage(driveErr)
       });
     }
   } catch (e) {
