@@ -89,14 +89,27 @@ function setupDatabase() {
         ['SOAL-0001', 'Bahasa Inggris', 'Kelas 11', 'PG', 'What is the synonym of "Happy"?', '', 'Sad', 'Angry', 'Joyful', 'Tired', 'Boring', 'C'],
         ['SOAL-0001', 'Pemrograman Web', 'Kelas 12', 'PG', 'Bahasa markup standar untuk membuat struktur halaman web adalah...', '', 'COBOL', 'HTML', 'Fortran', 'Pascal', 'Assembly', 'B']
       ];
-      sheetSoal.getRange(2, 1, dataSoal.length, headerSoal.length).setValues(dataSoal);
+      sheetSoal.getRange(2, 1, dataSoal.length, headerSoal.length).setNumberFormat('@').setValues(dataSoal);
     } else if (sheetSoal.getLastRow() > 1) {
-      // Safe Migrate: Urutkan ulang nomor ID_Soal mulai SOAL-0001 secara mandiri per Mata_Pelajaran & Tingkat_Kelas
-      var existingSoalRows = sheetSoal.getDataRange().getDisplayValues();
+      // Safe Migrate: Pulihkan formula teks (awalan '=') & urutkan ulang nomor ID_Soal secara aman
+      var soalDataRange = sheetSoal.getDataRange();
+      var existingSoalRows = soalDataRange.getDisplayValues();
+      var existingSoalFormulas = soalDataRange.getFormulas();
       var soalCounterMap = {};
       var soalRenumbered = false;
+      var soalFormulaRecovered = false;
 
       for (var srIdx = 1; srIdx < existingSoalRows.length; srIdx++) {
+        if (existingSoalFormulas[srIdx]) {
+          for (var scIdx = 0; scIdx < existingSoalFormulas[srIdx].length; scIdx++) {
+            var rawCellFormula = String(existingSoalFormulas[srIdx][scIdx] || '').trim();
+            if (rawCellFormula && rawCellFormula.charAt(0) === '=') {
+              existingSoalRows[srIdx][scIdx] = rawCellFormula;
+              soalFormulaRecovered = true;
+            }
+          }
+        }
+
         var rowMapel = (existingSoalRows[srIdx][1] || '').trim().toLowerCase();
         var rowKelas = (existingSoalRows[srIdx][2] || '').trim().toLowerCase();
         var rowPertanyaan = (existingSoalRows[srIdx][4] || '').trim();
@@ -112,11 +125,13 @@ function setupDatabase() {
         }
       }
 
-      if (soalRenumbered) {
-        sheetSoal.getRange(1, 1, existingSoalRows.length, headerSoal.length).setValues(existingSoalRows);
+      if (soalRenumbered || soalFormulaRecovered) {
+        var soalWriteRange = sheetSoal.getRange(1, 1, existingSoalRows.length, headerSoal.length);
+        soalWriteRange.setNumberFormat('@');
+        soalWriteRange.setValues(existingSoalRows);
       }
     }
-    formatDatabaseSheet(sheetSoal, headerSoal.length, [1, 2, 3, 4, 12]);
+    formatDatabaseSheet(sheetSoal, headerSoal.length, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
     
     // 2. Setup Sheet Ujian (Dengan dukungan Tingkat_Kelas, Hari_Ujian, Tanggal_Ujian, Waktu_Ujian & Safe Migrate)
     var sheetUjian = ss.getSheetByName('Ujian');

@@ -1274,6 +1274,11 @@
                 { wch: 18 },
                 { wch: 15 }
             ];
+            Object.keys(ws).forEach(function (addr) {
+                if (addr && addr.charAt(0) !== '!' && ws[addr]) {
+                    ws[addr].z = '@';
+                }
+            });
             let wb = XLSX.utils.book_new();
             XLSX.utils.book_append_sheet(wb, ws, 'Template_Soal');
             XLSX.writeFile(wb, 'Template_Soal_Office2013_' + mapelSafe + '_' + kelasSafe + '.xlsx');
@@ -1485,6 +1490,7 @@
                     let workbook = XLSX.read(data, { type: 'array' });
                     let firstSheetName = workbook.SheetNames[0];
                     let worksheet = workbook.Sheets[firstSheetName];
+                    preserveExcelFormulaCellsAsText(worksheet);
                     let rows = XLSX.utils.sheet_to_json(worksheet, { defval: '' });
                     let parsedList = parseExcelRowsToSoalList(rows);
 
@@ -1683,6 +1689,24 @@
             }
         }
         return '';
+    }
+
+    function preserveExcelFormulaCellsAsText(worksheet) {
+        if (!worksheet || typeof worksheet !== 'object') return;
+        Object.keys(worksheet).forEach(function (cellAddr) {
+            if (!cellAddr || cellAddr.charAt(0) === '!') return;
+            let cell = worksheet[cellAddr];
+            if (cell && typeof cell.f === 'string' && cell.f.trim() !== '') {
+                let formulaLiteral = cell.f.trim();
+                if (formulaLiteral.charAt(0) !== '=') {
+                    formulaLiteral = '=' + formulaLiteral;
+                }
+                cell.t = 's';
+                cell.v = formulaLiteral;
+                cell.w = formulaLiteral;
+                delete cell.f;
+            }
+        });
     }
 
     function parseExcelRowsToSoalList(rows) {

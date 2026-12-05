@@ -476,6 +476,73 @@ function formatNewAppendedRow(sheet, rowIndex, totalCols) {
   } catch (e) {}
 }
 
+// Helper penulisan baris teks murni (@) SEBELUM setValues() agar teks awalan '=' tidak dianggap formula
+function writePlainTextRowsFormatted(sheet, startRow, rowsMatrix, totalCols) {
+  if (!sheet || startRow <= 1 || !rowsMatrix || rowsMatrix.length === 0 || totalCols <= 0) return;
+  var targetRange = sheet.getRange(startRow, 1, rowsMatrix.length, totalCols);
+  targetRange.setNumberFormat('@');
+  targetRange.setValues(rowsMatrix);
+  targetRange
+    .setBackground('#FFFFFF')
+    .setFontColor('#1E293B')
+    .setFontWeight('normal')
+    .setHorizontalAlignment('left')
+    .setVerticalAlignment('middle')
+    .setBorder(true, true, true, true, true, true, '#CBD5E1', SpreadsheetApp.BorderStyle.SOLID);
+}
+
+// Memulihkan sel Pertanyaan / Opsi_A..E yang terlanjur dievaluasi sebagai formula error (#VALUE!, dll.) kembali ke teks '@'
+function recoverSoalFormulaCellsIfNeeded(sheet, dataMatrix) {
+  try {
+    if (!sheet || !dataMatrix || dataMatrix.length <= 1) return false;
+    var textFormulaCols = [4, 6, 7, 8, 9, 10];
+    var errorPattern = /^#(VALUE!|NAME\?|ERROR!|REF!|DIV\/0!|N\/A|NUM!|NULL!)$/i;
+    var needsRecoveryCheck = false;
+
+    for (var r = 1; r < dataMatrix.length && !needsRecoveryCheck; r++) {
+      var row = dataMatrix[r];
+      if (!row) continue;
+      for (var k = 0; k < textFormulaCols.length; k++) {
+        var colIdx = textFormulaCols[k];
+        var valStr = String(row[colIdx] || '').trim();
+        if (valStr && errorPattern.test(valStr)) {
+          needsRecoveryCheck = true;
+          break;
+        }
+      }
+    }
+    if (!needsRecoveryCheck) return false;
+
+    var colCount = Math.min(dataMatrix[0] ? dataMatrix[0].length : 12, 12);
+    var formulas = sheet.getRange(1, 1, dataMatrix.length, colCount).getFormulas();
+    var recoveredAny = false;
+
+    for (var rr = 1; rr < dataMatrix.length; rr++) {
+      var fRow = formulas[rr];
+      if (!fRow) continue;
+      for (var kk = 0; kk < textFormulaCols.length; kk++) {
+        var cIdx = textFormulaCols[kk];
+        if (cIdx >= colCount) continue;
+        var rawFormula = String(fRow[cIdx] || '').trim();
+        if (rawFormula && rawFormula.charAt(0) === '=') {
+          var targetCell = sheet.getRange(rr + 1, cIdx + 1);
+          targetCell.setNumberFormat('@');
+          targetCell.setValue(rawFormula);
+          dataMatrix[rr][cIdx] = rawFormula;
+          recoveredAny = true;
+        }
+      }
+    }
+
+    if (recoveredAny) {
+      SpreadsheetApp.flush();
+    }
+    return recoveredAny;
+  } catch (e) {
+    return false;
+  }
+}
+
 // ==========================================
 // HELPER OPTIMASI KECEPATAN (MULTI-LAYER CACHE & ATOMIC VERSIONING)
 // ==========================================
@@ -817,7 +884,7 @@ function hitungNilaiProporsionalTerbatas(jumlahBenar, totalSoalGuru, fallbackNil
 function getCachedAllSoal(ss) {
   var cache = CacheService.getScriptCache();
   var examVer = getExamCacheVersion(cache);
-  var cacheKey = 'SOAL_ALL_V' + examVer;
+  var cacheKey = 'SOAL_ALL_F1_V' + examVer;
 
   var cachedJson = getSafeLargeCache(cache, cacheKey);
   if (cachedJson) {
@@ -828,6 +895,7 @@ function getCachedAllSoal(ss) {
   if (!sheet || sheet.getLastRow() <= 1) return [];
 
   var data = readSheetDataFast(sheet, 12);
+  recoverSoalFormulaCellsIfNeeded(sheet, data);
   var headers = data[0];
   var soalList = [];
 
@@ -2664,6 +2732,7 @@ function hapusSemuaSoalBatch(payloadStr) {
     }
 
     var data = readSheetDataFast(sheet, 12);
+    recoverSoalFormulaCellsIfNeeded(sheet, data);
     var headerLen = data[0].length;
     var keptRows = [];
     var deletedCount = 0;
@@ -2707,16 +2776,7 @@ function hapusSemuaSoalBatch(payloadStr) {
 
     var oldDataRowCount = data.length - 1;
     if (keptRows.length > 0) {
-      var targetRange = sheet.getRange(2, 1, keptRows.length, headerLen);
-      targetRange.setValues(keptRows);
-      targetRange
-        .setNumberFormat('@')
-        .setBackground('#FFFFFF')
-        .setFontColor('#1E293B')
-        .setFontWeight('normal')
-        .setHorizontalAlignment('left')
-        .setVerticalAlignment('middle')
-        .setBorder(true, true, true, true, true, true, '#CBD5E1', SpreadsheetApp.BorderStyle.SOLID);
+      writePlainTextRowsFormatted(sheet, 2, keptRows, headerLen);
 
       var trailingRows = oldDataRowCount - keptRows.length;
       if (trailingRows > 0) {
@@ -3913,7 +3973,11 @@ function uploadAudioPelanggaranDrive(payloadStr) {
 }
 
 function simpanDataSoal(payloadStr) {
+  var lock = LockService.getScriptLock();
+  var lockAcquired = false;
   try {
+    lock.waitLock(15000);
+    lockAcquired = true;
     var payload = JSON.parse(payloadStr);
     var ss = SpreadsheetApp.getActiveSpreadsheet();
     var sheet = ss.getSheetByName('Soal');
@@ -3975,13 +4039,8 @@ function simpanDataSoal(payloadStr) {
       payload.Kunci_Jawaban
     ];
 
-    if (isUpdate) {
-      sheet.getRange(rowIndex, 1, 1, rowData.length).setValues([rowData]);
-      formatNewAppendedRow(sheet, rowIndex, rowData.length);
-    } else {
-      sheet.appendRow(rowData);
-      formatNewAppendedRow(sheet, sheet.getLastRow(), rowData.length);
-    }
+    var targetWriteRow = isUpdate ? rowIndex : (Math.max(sheet.getLastRow(), 1) + 1);
+    writePlainTextRowsFormatted(sheet, targetWriteRow, [rowData], rowData.length);
 
     if (payload.Nama_Guru && payload.Nama_Guru.trim() !== '') {
       var sheetMapel = ss.getSheetByName('Mata_Pelajaran');
@@ -4026,12 +4085,20 @@ function simpanDataSoal(payloadStr) {
     });
   } catch (e) {
     return JSON.stringify({ status: 'error', message: e.toString() });
+  } finally {
+    if (lockAcquired) {
+      try { lock.releaseLock(); } catch (lockErr) {}
+    }
   }
 }
 
 // Menyimpan Puluhan/Ratusan Soal Sekaligus (Batch Insert dari Import Word / Excel Guru)
 function simpanBatchSoalGuru(payloadStr) {
+  var lock = LockService.getScriptLock();
+  var lockAcquired = false;
   try {
+    lock.waitLock(15000);
+    lockAcquired = true;
     if (!payloadStr) {
       return JSON.stringify({ status: 'error', message: 'Payload import soal kosong.' });
     }
@@ -4144,17 +4211,8 @@ function simpanBatchSoalGuru(payloadStr) {
       return JSON.stringify({ status: 'error', message: 'Tidak ada baris soal dengan pertanyaan valid untuk disimpan.' });
     }
 
-    var startRow = sheet.getLastRow() + 1;
-    var targetRange = sheet.getRange(startRow, 1, rowsToAppend.length, headerSoal.length);
-    targetRange.setValues(rowsToAppend);
-    targetRange
-      .setNumberFormat('@')
-      .setBackground('#FFFFFF')
-      .setFontColor('#1E293B')
-      .setFontWeight('normal')
-      .setHorizontalAlignment('left')
-      .setVerticalAlignment('middle')
-      .setBorder(true, true, true, true, true, true, '#CBD5E1', SpreadsheetApp.BorderStyle.SOLID);
+    var startRow = Math.max(sheet.getLastRow(), 1) + 1;
+    writePlainTextRowsFormatted(sheet, startRow, rowsToAppend, headerSoal.length);
 
     if (payload.Nama_Guru && payload.Nama_Guru.trim() !== '') {
       var sheetMapel = ss.getSheetByName('Mata_Pelajaran');
@@ -4185,6 +4243,10 @@ function simpanBatchSoalGuru(payloadStr) {
     });
   } catch (e) {
     return JSON.stringify({ status: 'error', message: 'Gagal menyimpan batch soal: ' + e.toString() });
+  } finally {
+    if (lockAcquired) {
+      try { lock.releaseLock(); } catch (lockErr) {}
+    }
   }
 }
 
