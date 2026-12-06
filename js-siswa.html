@@ -529,33 +529,76 @@
             return;
         }
 
+        let extractScheduleDateSortKey = function (u) {
+            let rawTgl = (u && u.Tanggal_Ujian && u.Tanggal_Ujian !== '-') ? String(u.Tanggal_Ujian).trim() : '';
+            if (!rawTgl) return '9999-99-99';
+            let isoM = rawTgl.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+            if (isoM) return isoM[1] + '-' + ('0' + isoM[2]).slice(-2) + '-' + ('0' + isoM[3]).slice(-2);
+            let dmyM = rawTgl.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+            if (dmyM) return dmyM[3] + '-' + ('0' + dmyM[2]).slice(-2) + '-' + ('0' + dmyM[1]).slice(-2);
+            return '9999-99-99';
+        };
+
+        let extractScheduleStartMins = function (u) {
+            let rawWaktu = (u && u.Waktu_Ujian && u.Waktu_Ujian !== '-') ? String(u.Waktu_Ujian).trim().replace(/\./g, ':') : '';
+            let m = rawWaktu.match(/(\d{1,2}):(\d{2})/);
+            return m ? ((parseInt(m[1], 10) * 60) + parseInt(m[2], 10)) : 9999;
+        };
+
+        filteredSchedule.sort(function (a, b) {
+            let da = extractScheduleDateSortKey(a);
+            let db = extractScheduleDateSortKey(b);
+            if (da !== db) return da.localeCompare(db);
+            let ta = extractScheduleStartMins(a);
+            let tb = extractScheduleStartMins(b);
+            if (ta !== tb) return ta - tb;
+            return String(a.Mata_Pelajaran || '').localeCompare(String(b.Mata_Pelajaran || ''));
+        });
+
         let tHtml = '';
         filteredSchedule.forEach(function (u, i) {
             let isDone = !!appState.completedUjianIds[u.ID_Ujian];
             let schedInfo = evaluateJadwalUjianStatusFrontend(u);
-            let jadwalText = formatJadwalUjianDisplay(u);
-            let waktuUtama = (u.Waktu_Ujian && u.Waktu_Ujian !== '-') ? u.Waktu_Ujian : ('Sesi ' + (i + 1));
+            let rawHari = (u.Hari_Ujian && u.Hari_Ujian !== '-') ? String(u.Hari_Ujian).trim() : '';
+            let rawTgl = (u.Tanggal_Ujian && u.Tanggal_Ujian !== '-') ? String(u.Tanggal_Ujian).trim() : '';
+            let dateOnlyText = (rawHari && rawTgl) ? (rawHari + ', ' + rawTgl) : (rawHari || rawTgl);
+            let waktuUtama = (u.Waktu_Ujian && u.Waktu_Ujian !== '-') ? String(u.Waktu_Ujian).trim() : ('Sesi ' + (i + 1));
+            let durasiStr = u.Durasi_Menit ? (String(u.Durasi_Menit).trim() + ' Menit') : '';
 
             let actionText = '';
-            let actionClass = 'text-xs font-extrabold text-[#3B9A9C]';
+            let actionIcon = '';
+            let actionClass = 'bg-[#3B9A9C] hover:bg-[#2E7D7F] text-white px-3.5 py-1 rounded-full text-[11px] font-extrabold shadow-sm whitespace-nowrap shrink-0 transition-colors';
             if (isDone) {
                 actionText = 'Selesai';
-                actionClass = 'text-xs font-extrabold text-emerald-600';
+                actionIcon = '<i class="fas fa-check-circle mr-1"></i>';
+                actionClass = 'bg-emerald-50 text-emerald-700 border border-emerald-200 px-3 py-1 rounded-full text-[11px] font-extrabold whitespace-nowrap shrink-0';
             } else if (schedInfo.code === 'BELUM_DIMULAI') {
                 actionText = schedInfo.countdownText || 'Belum Dimulai';
-                actionClass = 'text-xs font-extrabold text-amber-600';
+                actionIcon = '<i class="fas fa-hourglass-half mr-1"></i>';
+                actionClass = 'bg-amber-50 text-amber-700 border border-amber-200 px-2.5 py-1 rounded-full text-[11px] font-extrabold whitespace-nowrap shrink-0';
             } else if (schedInfo.code === 'JADWAL_BERAKHIR') {
                 actionText = 'Berakhir';
-                actionClass = 'text-xs font-extrabold text-rose-500';
+                actionIcon = '<i class="fas fa-lock mr-1"></i>';
+                actionClass = 'bg-rose-50 text-rose-600 border border-rose-200 px-3 py-1 rounded-full text-[11px] font-extrabold whitespace-nowrap shrink-0';
             } else {
                 actionText = 'Masuk';
+                actionIcon = '<i class="fas fa-play mr-1 text-[9px]"></i>';
             }
 
-            tHtml += '<div class="flex items-center space-x-3">';
-            tHtml += '<div class="w-24 text-right text-[11px] font-bold text-slate-400 shrink-0">' + escapeHtml(waktuUtama) + '</div>';
-            tHtml += '<div class="flex-1 bg-white rounded-2xl p-4 border border-slate-100 study-card-shadow flex items-center justify-between">';
-            tHtml += '<div><h5 class="font-bold text-slate-800 text-sm">' + escapeHtml(u.Mata_Pelajaran) + '</h5><p class="text-xs text-slate-400">' + escapeHtml(u.Nama_Ujian) + (jadwalText ? ' • ' + escapeHtml(jadwalText) : '') + '</p></div>';
-            tHtml += '<button type="button" onclick="pilihUjian(\'' + escapeJsAttr(u.ID_Ujian) + '\')" class="' + actionClass + '">' + escapeHtml(actionText) + '</button>';
+            tHtml += '<div class="sm:flex sm:items-stretch sm:space-x-3">';
+            tHtml += '<div class="hidden sm:flex w-24 shrink-0 items-center justify-end text-right text-[11px] font-bold text-slate-400">' + escapeHtml(waktuUtama) + '</div>';
+            tHtml += '<div class="flex-1 bg-white rounded-2xl p-4 border border-slate-100 study-card-shadow space-y-2.5">';
+            tHtml += '<div class="flex flex-wrap items-center justify-between sm:justify-end gap-2">';
+            tHtml += '<span class="inline-flex sm:hidden items-center bg-[#EBF6F6] text-[#3B9A9C] px-2.5 py-1 rounded-lg text-[11px] font-extrabold whitespace-nowrap"><i class="far fa-clock mr-1.5"></i>' + escapeHtml(waktuUtama) + (u.Waktu_Ujian && u.Waktu_Ujian !== '-' ? ' WIB' : '') + '</span>';
+            tHtml += '<button type="button" onclick="pilihUjian(\'' + escapeJsAttr(u.ID_Ujian) + '\')" class="' + actionClass + '">' + actionIcon + escapeHtml(actionText) + '</button>';
+            tHtml += '</div>';
+            tHtml += '<div class="min-w-0">';
+            tHtml += '<h5 class="font-extrabold text-slate-800 text-sm leading-snug break-words">' + escapeHtml(u.Mata_Pelajaran) + '</h5>';
+            tHtml += '<p class="text-xs text-slate-500 mt-1 leading-relaxed break-words">' + escapeHtml(u.Nama_Ujian) +
+                (dateOnlyText ? ' <span class="text-slate-300">•</span> <span class="whitespace-nowrap font-semibold text-slate-600">' + escapeHtml(dateOnlyText) + '</span>' : '') +
+                (durasiStr ? ' <span class="text-slate-300">•</span> <span class="whitespace-nowrap">' + escapeHtml(durasiStr) + '</span>' : '') +
+                '</p>';
+            tHtml += '</div>';
             tHtml += '</div></div>';
         });
         timeline.innerHTML = tHtml;
