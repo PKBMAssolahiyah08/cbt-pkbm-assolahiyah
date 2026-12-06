@@ -1,3 +1,3 @@
 # Catatan Revisi (revisi.md)
 
-*(Tidak ada draf revisi tertunda. Pengelompokan dan penyaringan Jadwal Ujian Admin per Tanggal & per Kelas pada Revisi 37 telah diterapkan dan disinkronkan ke `prd.md`.)*
+*(Tidak ada draf revisi tertunda. Peningkatan Multi-Stage Loudness Maximizer pada audio peringatan pelanggaran di Revisi 39 telah diterapkan ke `js-main.html` dan disinkronkan ke `prd.md`.)*

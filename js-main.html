@@ -459,22 +459,86 @@
         }
     }
 
-    // Brickwall Preamp Gain Boost (450%) + Dynamics Compressor Limiter agar suara keluar maksimal pada speaker HP/laptop meski volume kecil
-    function createBoostedAudioMaster(ctx, boostGainVal = 4.5) {
+    function buildSoftClipperCurve(driveAmount = 2.2) {
+        let samples = 2048;
+        let curve = new Float32Array(samples);
+        let drive = Math.max(1.0, Number(driveAmount) || 2.2);
+        let tanhFn = (typeof Math.tanh === 'function')
+            ? Math.tanh
+            : function (v) {
+                let ePos = Math.exp(v);
+                let eNeg = Math.exp(-v);
+                return (ePos - eNeg) / (ePos + eNeg);
+            };
+        let norm = tanhFn(drive) || 1;
+        for (let i = 0; i < samples; i++) {
+            let x = (i * 2) / samples - 1;
+            curve[i] = tanhFn(x * drive) / norm;
+        }
+        return curve;
+    }
+
+    // Multi-Stage Loudness Maximizer: High-Pass + Presence EQ + Preamp + Leveler + Post-Makeup Gain + Soft-Clip Limiter 0 dBFS
+    function createBoostedAudioMaster(ctx, boostGainVal = 6.5) {
         let now = ctx.currentTime;
         let preampGain = ctx.createGain();
         preampGain.gain.setValueAtTime(boostGainVal, now);
 
-        let compressor = ctx.createDynamicsCompressor();
-        compressor.threshold.setValueAtTime(-30, now);
-        compressor.knee.setValueAtTime(6, now);
-        compressor.ratio.setValueAtTime(20, now);
-        compressor.attack.setValueAtTime(0.001, now);
-        compressor.release.setValueAtTime(0.12, now);
+        let chainHead = preampGain;
+        activeViolationOscNodes.push(preampGain);
 
-        preampGain.connect(compressor);
-        compressor.connect(ctx.destination);
-        activeViolationOscNodes.push(preampGain, compressor);
+        if (typeof ctx.createBiquadFilter === 'function') {
+            let highPass = ctx.createBiquadFilter();
+            highPass.type = 'highpass';
+            highPass.frequency.setValueAtTime(85, now);
+            highPass.Q.setValueAtTime(0.7, now);
+
+            let presenceEq = ctx.createBiquadFilter();
+            presenceEq.type = 'peaking';
+            presenceEq.frequency.setValueAtTime(2600, now);
+            presenceEq.Q.setValueAtTime(0.85, now);
+            presenceEq.gain.setValueAtTime(5.5, now);
+
+            chainHead.connect(highPass);
+            highPass.connect(presenceEq);
+            chainHead = presenceEq;
+            activeViolationOscNodes.push(highPass, presenceEq);
+        }
+
+        let levelCompressor = ctx.createDynamicsCompressor();
+        levelCompressor.threshold.setValueAtTime(-24, now);
+        levelCompressor.knee.setValueAtTime(8, now);
+        levelCompressor.ratio.setValueAtTime(10, now);
+        levelCompressor.attack.setValueAtTime(0.002, now);
+        levelCompressor.release.setValueAtTime(0.10, now);
+
+        let makeupGain = ctx.createGain();
+        makeupGain.gain.setValueAtTime(4.0, now);
+
+        chainHead.connect(levelCompressor);
+        levelCompressor.connect(makeupGain);
+        chainHead = makeupGain;
+        activeViolationOscNodes.push(levelCompressor, makeupGain);
+
+        if (typeof ctx.createWaveShaper === 'function') {
+            let softClipper = ctx.createWaveShaper();
+            softClipper.curve = buildSoftClipperCurve(2.2);
+            softClipper.oversample = '2x';
+            chainHead.connect(softClipper);
+            chainHead = softClipper;
+            activeViolationOscNodes.push(softClipper);
+        }
+
+        let finalLimiter = ctx.createDynamicsCompressor();
+        finalLimiter.threshold.setValueAtTime(-1.5, now);
+        finalLimiter.knee.setValueAtTime(0, now);
+        finalLimiter.ratio.setValueAtTime(20, now);
+        finalLimiter.attack.setValueAtTime(0.001, now);
+        finalLimiter.release.setValueAtTime(0.05, now);
+
+        chainHead.connect(finalLimiter);
+        finalLimiter.connect(ctx.destination);
+        activeViolationOscNodes.push(finalLimiter);
         return preampGain;
     }
 
@@ -802,7 +866,7 @@
         if (!ctx) return;
         try {
             let now = ctx.currentTime;
-            let master = createBoostedAudioMaster(ctx, 4.5);
+            let master = createBoostedAudioMaster(ctx, 6.5);
 
             let oscPrimary = ctx.createOscillator();
             let oscHarmonic = ctx.createOscillator();
@@ -853,7 +917,7 @@
         if (!ctx) return;
         try {
             let now = ctx.currentTime;
-            let master = createBoostedAudioMaster(ctx, 4.5);
+            let master = createBoostedAudioMaster(ctx, 6.5);
             let notes = [
                 { start: 0.0, dur: 0.24, f1: 2680, f2: 3320 },
                 { start: 0.30, dur: 0.24, f1: 2980, f2: 3520 },
@@ -990,7 +1054,7 @@
                             let ctx = getViolationWebAudioContext();
                             if (ctx && typeof ctx.createMediaElementSource === 'function') {
                                 let mediaSrc = ctx.createMediaElementSource(audioEl);
-                                let master = createBoostedAudioMaster(ctx, 4.2);
+                                let master = createBoostedAudioMaster(ctx, 8.0);
                                 mediaSrc.connect(master);
                                 activeViolationMediaSource = mediaSrc;
                             }
