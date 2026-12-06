@@ -905,9 +905,134 @@
         }
     }
 
+    function updateAdminUjianFilterUI() {
+        if (typeof appState === 'undefined') return;
+        let paketCode = appState.adminSelectedUjianPaket || 'ALL';
+        let paketMeta = getPaketMetadataByCode(paketCode);
+
+        if (appState.adminSelectedUjianKelas !== 'ALL' &&
+            appState.adminSelectedUjianKelas !== 'SEMUA_KELAS' &&
+            paketMeta.kelasList.indexOf(appState.adminSelectedUjianKelas) === -1) {
+            appState.adminSelectedUjianKelas = 'ALL';
+        }
+        let activeKelas = appState.adminSelectedUjianKelas || 'ALL';
+        let activeTanggal = appState.adminSelectedUjianTanggal || 'ALL';
+
+        let pCounts = appState.adminUjianPaketCounts || {};
+        let cAll = document.getElementById('countUjianPaketAll');
+        let cA = document.getElementById('countUjianPaketA');
+        let cB = document.getElementById('countUjianPaketB');
+        let cC = document.getElementById('countUjianPaketC');
+        if (cAll) cAll.innerText = pCounts.ALL || 0;
+        if (cA) cA.innerText = pCounts.PAKET_A || 0;
+        if (cB) cB.innerText = pCounts.PAKET_B || 0;
+        if (cC) cC.innerText = pCounts.PAKET_C || 0;
+
+        document.querySelectorAll('.admin-ujian-paket-btn').forEach(function (btn) {
+            let pVal = btn.getAttribute('data-ujian-paket');
+            btn.className = (pVal === paketCode)
+                ? 'admin-ujian-paket-btn px-3 py-1.5 rounded-xl text-xs font-bold bg-[#3B9A9C] text-white shadow-sm transition-all'
+                : 'admin-ujian-paket-btn px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-100 text-slate-600 hover:bg-slate-200 transition-all';
+        });
+
+        let kCounts = appState.adminUjianKelasCounts || {};
+        let kelasContainer = document.getElementById('adminUjianKelasPills');
+        if (kelasContainer) {
+            let kHtml = '<button type="button" onclick="selectAdminUjianKelas(\'ALL\')" class="px-3 py-1 rounded-xl text-xs font-bold transition-all ' +
+                (activeKelas === 'ALL' ? 'bg-[#3B9A9C] text-white shadow-sm' : 'bg-slate-100 text-slate-600 hover:bg-slate-200') +
+                '">Semua Kelas</button>';
+
+            paketMeta.kelasList.forEach(function (kName) {
+                let cnt = kCounts[kName] || 0;
+                let isSel = (activeKelas === kName);
+                let btnCls = isSel
+                    ? 'bg-[#3B9A9C] text-white shadow-sm'
+                    : (cnt > 0 ? 'bg-slate-100 text-slate-700 hover:bg-slate-200' : 'bg-slate-50 text-slate-400 hover:bg-slate-100');
+                kHtml += '<button type="button" onclick="selectAdminUjianKelas(\'' + escapeJsAttr(kName) + '\')" class="px-3 py-1 rounded-xl text-xs font-bold transition-all ' + btnCls + '">' +
+                    escapeHtml(kName) + (cnt > 0 ? ' (' + cnt + ')' : '') + '</button>';
+            });
+
+            if (paketCode === 'ALL' && (kCounts.SEMUA_KELAS || 0) > 0) {
+                kHtml += '<button type="button" onclick="selectAdminUjianKelas(\'SEMUA_KELAS\')" class="px-3 py-1 rounded-xl text-xs font-bold transition-all ' +
+                    (activeKelas === 'SEMUA_KELAS' ? 'bg-[#3B9A9C] text-white shadow-sm' : 'bg-slate-100 text-slate-700 hover:bg-slate-200') +
+                    '">Lintas Kelas (' + kCounts.SEMUA_KELAS + ')</button>';
+            }
+            kelasContainer.innerHTML = kHtml;
+        }
+
+        let datesList = appState.adminUjianAvailableDates || [];
+        let tanggalContainer = document.getElementById('adminUjianTanggalPills');
+        let activeDateLabel = 'Semua Tanggal';
+        if (tanggalContainer) {
+            let tHtml = '<button type="button" onclick="selectAdminUjianTanggal(\'ALL\')" class="px-3 py-1 rounded-xl text-xs font-bold transition-all ' +
+                (activeTanggal === 'ALL' ? 'bg-[#3B9A9C] text-white shadow-sm' : 'bg-slate-100 text-slate-600 hover:bg-slate-200') +
+                '">Semua Tanggal</button>';
+
+            datesList.forEach(function (d) {
+                let isSel = (activeTanggal === d.tanggalIso);
+                if (isSel) activeDateLabel = d.shortLabel || d.tanggalIso;
+                tHtml += '<button type="button" onclick="selectAdminUjianTanggal(\'' + escapeJsAttr(d.tanggalIso) + '\')" class="px-3 py-1 rounded-xl text-xs font-bold transition-all ' +
+                    (isSel ? 'bg-[#3B9A9C] text-white shadow-sm' : 'bg-slate-100 text-slate-700 hover:bg-slate-200') + '">' +
+                    '<i class="far fa-calendar-alt mr-1"></i>' + escapeHtml(d.shortLabel || d.tanggalIso) + ' (' + (d.count || 0) + ')</button>';
+            });
+            tanggalContainer.innerHTML = tHtml;
+        }
+
+        let paketLabelMap = { ALL: 'Semua Paket', PAKET_A: 'Paket A', PAKET_B: 'Paket B', PAKET_C: 'Paket C' };
+        let kelasLabel = (activeKelas === 'ALL') ? 'Semua Kelas' : (activeKelas === 'SEMUA_KELAS' ? 'Lintas Kelas' : activeKelas);
+        let badgeEl = document.getElementById('adminUjianActiveFilterBadge');
+        if (badgeEl) {
+            badgeEl.innerText = (paketLabelMap[paketCode] || 'Semua Paket') + ' • ' + kelasLabel + ' • ' + activeDateLabel;
+        }
+
+        let searchInp = document.getElementById('adminUjianSearchInput');
+        let hasSearch = !!(searchInp && searchInp.value.trim());
+        let hasAnyFilter = (paketCode !== 'ALL' || activeKelas !== 'ALL' || activeTanggal !== 'ALL' || hasSearch);
+        let resetBtn = document.getElementById('btnResetAdminUjianFilter');
+        if (resetBtn) resetBtn.classList.toggle('hide', !hasAnyFilter);
+    }
+
+    function selectAdminUjianPaket(paketCode) {
+        if (typeof appState === 'undefined') return;
+        appState.adminSelectedUjianPaket = paketCode || 'ALL';
+        appState.adminSelectedUjianKelas = 'ALL';
+        appState.adminUjianPage = 1;
+        updateAdminUjianFilterUI();
+        loadAdminUjian(false);
+    }
+
+    function selectAdminUjianKelas(kelasName) {
+        if (typeof appState === 'undefined') return;
+        appState.adminSelectedUjianKelas = kelasName || 'ALL';
+        appState.adminUjianPage = 1;
+        updateAdminUjianFilterUI();
+        loadAdminUjian(false);
+    }
+
+    function selectAdminUjianTanggal(tanggalKey) {
+        if (typeof appState === 'undefined') return;
+        appState.adminSelectedUjianTanggal = tanggalKey || 'ALL';
+        appState.adminUjianPage = 1;
+        updateAdminUjianFilterUI();
+        loadAdminUjian(false);
+    }
+
+    function resetAdminUjianFilters() {
+        if (typeof appState === 'undefined') return;
+        appState.adminSelectedUjianPaket = 'ALL';
+        appState.adminSelectedUjianKelas = 'ALL';
+        appState.adminSelectedUjianTanggal = 'ALL';
+        appState.adminUjianPage = 1;
+        let searchInp = document.getElementById('adminUjianSearchInput');
+        if (searchInp) searchInp.value = '';
+        updateAdminUjianFilterUI();
+        loadAdminUjian(false);
+    }
+
     function onAdminUjianSearchChange() {
         if (typeof appState === 'undefined') return;
         appState.adminUjianPage = 1;
+        updateAdminUjianFilterUI();
         loadAdminUjian(false);
     }
 
@@ -926,8 +1051,13 @@
 
     function loadAdminUjian(forceRefresh = false, silent = false) {
         if (typeof appState === 'undefined' || typeof api === 'undefined') return;
+        updateAdminUjianFilterUI();
         let searchInp = document.getElementById('adminUjianSearchInput');
         let reqObj = {
+            scope: 'admin',
+            paket: appState.adminSelectedUjianPaket || 'ALL',
+            kelas: appState.adminSelectedUjianKelas || 'ALL',
+            tanggal: appState.adminSelectedUjianTanggal || 'ALL',
             search: searchInp ? searchInp.value.trim() : '',
             page: appState.adminUjianPage,
             limit: appState.adminUjianLimit
@@ -938,6 +1068,9 @@
         if (cacheEntry) {
             appState.guruRawData = cacheEntry.data.data || [];
             appState.adminUjianPagination = cacheEntry.data.pagination || null;
+            if (cacheEntry.data.paketCounts) appState.adminUjianPaketCounts = cacheEntry.data.paketCounts;
+            if (cacheEntry.data.kelasCounts) appState.adminUjianKelasCounts = cacheEntry.data.kelasCounts;
+            if (cacheEntry.data.availableDates) appState.adminUjianAvailableDates = cacheEntry.data.availableDates;
             renderAdminUjianRows();
             if (!cacheEntry.isStale) return;
         } else if (!silent) {
@@ -949,10 +1082,19 @@
             let res = JSON.parse(response);
             if (res.status === 'success') {
                 if (res.serverTimeWib) syncServerTimeWib(res.serverTimeWib);
-                let payloadData = { data: res.data || [], pagination: res.pagination };
+                let payloadData = {
+                    data: res.data || [],
+                    pagination: res.pagination,
+                    paketCounts: res.paketCounts || null,
+                    kelasCounts: res.kelasCounts || null,
+                    availableDates: res.availableDates || []
+                };
                 setClientCache(cacheKey, payloadData);
                 appState.guruRawData = payloadData.data;
                 appState.adminUjianPagination = payloadData.pagination;
+                appState.adminUjianPaketCounts = payloadData.paketCounts;
+                appState.adminUjianKelasCounts = payloadData.kelasCounts;
+                appState.adminUjianAvailableDates = payloadData.availableDates;
                 renderAdminUjianRows();
             }
         }).getSemuaUjian(JSON.stringify(reqObj));
@@ -1086,6 +1228,9 @@
                 invalidateClientCache('siswaUjian|');
                 invalidateClientCache('adminAllUjianForCheck');
                 renderAdminUjianRows();
+                if (appState.adminActiveMenu === 'exams' && appState.adminExamSubTab === 'ujian') {
+                    loadAdminUjian(true, true);
+                }
                 showAlert('Jadwal Diperbarui', res.message, false);
             } else {
                 showAlert('Gagal', res.message, true);
@@ -1096,22 +1241,135 @@
         }).updateWaktuUjianRealtime(JSON.stringify(payload));
     }
 
+    function formatAdminUjianDateGroupInfo(u) {
+        let iso = normalizeDateInputValueFrontend(u ? u.Tanggal_Ujian : '');
+        if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) {
+            return {
+                dateKey: 'FLEXIBLE',
+                dateTitle: 'Jadwal Fleksibel (Tanpa Tanggal Tetap)'
+            };
+        }
+        let parts = iso.split('-');
+        let monthsLong = ['', 'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+        let mIdx = parseInt(parts[1], 10);
+        let dNum = parseInt(parts[2], 10);
+        let hari = (typeof getIndonesianDayNameFrontend === 'function' ? getIndonesianDayNameFrontend(iso) : '') ||
+            ((u && u.Hari_Ujian && u.Hari_Ujian !== '-') ? String(u.Hari_Ujian).trim() : '');
+        return {
+            dateKey: iso,
+            dateTitle: (hari ? hari + ', ' : '') + String(dNum) + ' ' + (monthsLong[mIdx] || parts[1]) + ' ' + parts[0]
+        };
+    }
+
+    function getAdminKelasSortOrderFrontend(rawKelas) {
+        let s = String(rawKelas || '').trim().toLowerCase();
+        let m = s.match(/(\d+)/);
+        if (m) return parseInt(m[1], 10);
+        return 999;
+    }
+
+    function extractAdminStartMinutesFrontend(rawWaktu) {
+        let s = String(rawWaktu || '').trim().replace(/\./g, ':');
+        let m = s.match(/(\d{1,2}):(\d{2})/);
+        if (!m) return 9999;
+        return (parseInt(m[1], 10) * 60) + parseInt(m[2], 10);
+    }
+
+    function sortAdminUjianListLocally(list) {
+        return (list || []).slice().sort(function (a, b) {
+            let da = normalizeDateInputValueFrontend(a.Tanggal_Ujian);
+            let db = normalizeDateInputValueFrontend(b.Tanggal_Ujian);
+            let kaDate = (/^\d{4}-\d{2}-\d{2}$/.test(da)) ? da : '9999-99-99';
+            let kbDate = (/^\d{4}-\d{2}-\d{2}$/.test(db)) ? db : '9999-99-99';
+            if (kaDate !== kbDate) return kaDate.localeCompare(kbDate);
+
+            let kaCls = getAdminKelasSortOrderFrontend(a.Tingkat_Kelas);
+            let kbCls = getAdminKelasSortOrderFrontend(b.Tingkat_Kelas);
+            if (kaCls !== kbCls) return kaCls - kbCls;
+
+            let ta = extractAdminStartMinutesFrontend(a.Waktu_Ujian);
+            let tb = extractAdminStartMinutesFrontend(b.Waktu_Ujian);
+            if (ta !== tb) return ta - tb;
+
+            let ma = String(a.Mata_Pelajaran || '').trim().toLowerCase();
+            let mb = String(b.Mata_Pelajaran || '').trim().toLowerCase();
+            if (ma !== mb) return ma.localeCompare(mb);
+
+            return String(a.ID_Ujian || '').localeCompare(String(b.ID_Ujian || ''));
+        });
+    }
+
     function renderAdminUjianRows() {
         if (typeof appState === 'undefined') return;
+        updateAdminUjianFilterUI();
         let tbody = document.getElementById('adminUjianTableBody');
         if (!tbody) return;
-        let list = appState.guruRawData || [];
-        let totalCount = appState.adminUjianPagination ? appState.adminUjianPagination.totalItems : list.length;
+        let sortedList = sortAdminUjianListLocally(appState.guruRawData || []);
+        let totalCount = appState.adminUjianPagination ? appState.adminUjianPagination.totalItems : sortedList.length;
         document.getElementById('adminTotalUjianPill').innerText = totalCount + ' Ujian';
         renderPaginationBar('adminUjianPaginationBar', appState.adminUjianPagination, 'goAdminUjianPage', 'changeAdminUjianLimit');
 
-        if (list.length === 0) {
-            tbody.innerHTML = '<tr><td colspan="6" class="px-6 py-8 text-center text-slate-400 text-xs">Belum ada data jadwal ujian.</td></tr>';
+        if (sortedList.length === 0) {
+            let hasFilter = (appState.adminSelectedUjianPaket !== 'ALL' ||
+                appState.adminSelectedUjianKelas !== 'ALL' ||
+                appState.adminSelectedUjianTanggal !== 'ALL' ||
+                ((document.getElementById('adminUjianSearchInput') || {}).value || '').trim() !== '');
+            tbody.innerHTML = hasFilter
+                ? '<tr><td colspan="6" class="px-6 py-8 text-center space-y-2"><p class="text-slate-500 text-xs font-semibold">Tidak ada jadwal ujian yang sesuai dengan filter Paket / Kelas / Tanggal ini.</p><button type="button" onclick="resetAdminUjianFilters()" class="px-3.5 py-1.5 rounded-xl bg-[#EBF6F6] text-[#3B9A9C] hover:bg-[#3B9A9C] hover:text-white text-xs font-extrabold transition-colors">Tampilkan Semua Jadwal</button></td></tr>'
+                : '<tr><td colspan="6" class="px-6 py-8 text-center text-slate-400 text-xs">Belum ada data jadwal ujian.</td></tr>';
             return;
         }
 
+        let dateGroupCounts = {};
+        let dateClassGroupCounts = {};
+        sortedList.forEach(function (item) {
+            let dInfo = formatAdminUjianDateGroupInfo(item);
+            let kLabel = String(item.Tingkat_Kelas || 'Semua Kelas').trim() || 'Semua Kelas';
+            let dkKey = dInfo.dateKey + '|' + kLabel;
+            dateGroupCounts[dInfo.dateKey] = (dateGroupCounts[dInfo.dateKey] || 0) + 1;
+            dateClassGroupCounts[dkKey] = (dateClassGroupCounts[dkKey] || 0) + 1;
+        });
+
         let html = '';
-        list.forEach(function (u) {
+        let lastDateKey = '';
+        let lastDateClassKey = '';
+        sortedList.forEach(function (u) {
+            let dInfo = formatAdminUjianDateGroupInfo(u);
+            let kLabel = String(u.Tingkat_Kelas || 'Semua Kelas').trim() || 'Semua Kelas';
+            let dkKey = dInfo.dateKey + '|' + kLabel;
+
+            if (dInfo.dateKey !== lastDateKey) {
+                lastDateKey = dInfo.dateKey;
+                lastDateClassKey = '';
+                let dCount = dateGroupCounts[dInfo.dateKey] || 0;
+                html += '<tr class="bg-[#EBF6F6]/75 border-y border-[#3B9A9C]/20">' +
+                    '<td colspan="6" class="px-6 py-2.5">' +
+                    '<div class="flex flex-wrap items-center justify-between gap-2">' +
+                    '<div class="flex items-center space-x-2">' +
+                    '<span class="w-6 h-6 rounded-lg bg-[#3B9A9C] text-white inline-flex items-center justify-center text-[11px] shrink-0"><i class="fas fa-calendar-day"></i></span>' +
+                    '<span class="text-xs font-extrabold text-slate-800">' + escapeHtml(dInfo.dateTitle) + '</span>' +
+                    '</div>' +
+                    '<span class="text-[11px] font-bold text-[#3B9A9C] bg-white px-2.5 py-0.5 rounded-full border border-[#3B9A9C]/20">' + dCount + ' Jadwal Ujian</span>' +
+                    '</div></td></tr>';
+            }
+
+            if (dkKey !== lastDateClassKey) {
+                lastDateClassKey = dkKey;
+                let kCount = dateClassGroupCounts[dkKey] || 0;
+                let pLbl = (typeof getPaketLabelByKelas === 'function') ? getPaketLabelByKelas(kLabel) : '';
+                let classGroupText = (pLbl && pLbl !== 'Umum' && kLabel.toLowerCase() !== 'semua kelas')
+                    ? (kLabel + ' (' + pLbl + ')')
+                    : kLabel;
+                html += '<tr class="bg-slate-50/90 border-b border-slate-100">' +
+                    '<td colspan="6" class="px-6 py-1.5">' +
+                    '<div class="flex items-center justify-between">' +
+                    '<span class="inline-flex items-center text-[11px] font-extrabold text-slate-600 uppercase tracking-wider">' +
+                    '<i class="fas fa-layer-group text-[#3B9A9C] mr-1.5"></i>' + escapeHtml(classGroupText) +
+                    '</span>' +
+                    '<span class="text-[10px] font-bold text-slate-500">' + kCount + ' Mapel</span>' +
+                    '</div></td></tr>';
+            }
+
             let isAktif = u.Status_Aktif === 'Aktif';
             let schedInfo = evaluateJadwalUjianStatusFrontend(u);
             let statusBadge = isAktif
@@ -1205,6 +1463,9 @@
                     invalidateClientCache('adminSummary|');
                     invalidateClientCache('siswaUjian|');
                     invalidateClientCache('adminAllUjianForCheck');
+                    if (appState.adminActiveMenu === 'exams' && appState.adminExamSubTab === 'ujian') {
+                        loadAdminUjian(true, true);
+                    }
                     showAlert('Terhapus', res.message, false);
                 } else {
                     showAlert('Gagal', res.message, true);
@@ -2988,6 +3249,9 @@
                     invalidateClientCache('siswaUjian|');
                     invalidateClientCache('adminAllUjianForCheck');
                     renderAdminUjianRows();
+                    if (appState.currentUser && appState.currentUser.role === 'admin' && appState.adminActiveMenu === 'exams' && appState.adminExamSubTab === 'ujian') {
+                        loadAdminUjian(true, true);
+                    }
                     showAlert('Tersimpan', res.message, false);
                 } else {
                     showAlert('Gagal', res.message, true);
@@ -3063,6 +3327,9 @@
                 invalidateClientCache('adminAllUjianForCheck');
                 if (appState.currentUser && appState.currentUser.role === 'admin') {
                     renderAdminUjianRows();
+                    if (appState.adminActiveMenu === 'exams' && appState.adminExamSubTab === 'ujian') {
+                        loadAdminUjian(true, true);
+                    }
                 } else if (appState.guruActiveStep === 'workspace' && typeof renderGuruWorkspaceUjianRows === 'function') {
                     renderGuruWorkspaceUjianRows();
                 }

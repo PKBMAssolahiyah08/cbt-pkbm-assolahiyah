@@ -3184,6 +3184,58 @@ function getGuruKelasDanMapel(idGuru, namaGuru) {
   }
 }
 
+function normalizeUjianDateIsoServer(rawTanggal) {
+  var s = String(rawTanggal || '').trim();
+  if (!s || s === '-') return '';
+  var isoM = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (isoM) {
+    var m2 = ('0' + isoM[2]).slice(-2);
+    var d2 = ('0' + isoM[3]).slice(-2);
+    return isoM[1] + '-' + m2 + '-' + d2;
+  }
+  var dmyM = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+  if (dmyM) {
+    var dStr = ('0' + dmyM[1]).slice(-2);
+    var mStr = ('0' + dmyM[2]).slice(-2);
+    return dmyM[3] + '-' + mStr + '-' + dStr;
+  }
+  return '';
+}
+
+function extractExamStartMinutesServer(rawWaktu) {
+  var s = String(rawWaktu || '').trim().replace(/\./g, ':');
+  if (!s || s === '-') return 9999;
+  var m = s.match(/(\d{1,2}):(\d{2})/);
+  if (!m) return 9999;
+  return (parseInt(m[1], 10) * 60) + parseInt(m[2], 10);
+}
+
+function formatIndoDatePartsServer(isoDateStr, fallbackHari) {
+  var parts = String(isoDateStr || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!parts) {
+    return {
+      tanggalIso: 'FLEXIBLE',
+      hariLabel: fallbackHari || 'Fleksibel',
+      shortLabel: 'Jadwal Fleksibel',
+      longLabel: 'Jadwal Fleksibel (Tanpa Tanggal Tetap)'
+    };
+  }
+  var y = parseInt(parts[1], 10);
+  var m = parseInt(parts[2], 10);
+  var d = parseInt(parts[3], 10);
+  var monthsShort = ['', 'Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+  var monthsLong = ['', 'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+  var hari = getIndonesianDayNameFromDateStr(isoDateStr) || fallbackHari || '';
+  var hariShort = hari ? hari.slice(0, 3) : '';
+  var dPadStr = ('0' + d).slice(-2);
+  return {
+    tanggalIso: isoDateStr,
+    hariLabel: hari,
+    shortLabel: (hariShort ? hariShort + ', ' : '') + dPadStr + ' ' + (monthsShort[m] || parts[2]) + ' ' + y,
+    longLabel: (hari ? hari + ', ' : '') + String(d) + ' ' + (monthsLong[m] || parts[2]) + ' ' + y
+  };
+}
+
 function getSemuaUjian(param) {
   try {
     var ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -3192,20 +3244,32 @@ function getSemuaUjian(param) {
 
     if (param && typeof param === 'string' && param.trim().indexOf('{') === 0) {
       var req = JSON.parse(param);
+      var scope = (req.scope || '').trim().toLowerCase();
+      var isAdminScope = (scope === 'admin');
       var mapelFilter = (req.mapel || '').trim().toLowerCase();
-      var kelasFilter = (req.kelas || '').trim().toLowerCase();
+      var paketFilter = (req.paket || 'ALL').trim().toUpperCase();
+      var kelasRaw = (req.kelas || '').trim();
+      var kelasFilterLower = kelasRaw.toLowerCase();
+      var kelasFilterNormLow = (kelasFilterLower && kelasFilterLower !== 'all' && kelasFilterLower !== 'semua_kelas')
+        ? normalizeTingkatKelasSoal(kelasRaw).toLowerCase()
+        : kelasFilterLower;
+      var tanggalRaw = (req.tanggal || 'ALL').trim();
+      var tanggalFilter = (!tanggalRaw || tanggalRaw.toUpperCase() === 'ALL')
+        ? 'ALL'
+        : (tanggalRaw.toUpperCase() === 'FLEXIBLE' ? 'FLEXIBLE' : (normalizeUjianDateIsoServer(tanggalRaw) || tanggalRaw));
       var searchQ = (req.search || '').trim().toLowerCase();
       var page = req.page || 1;
       var limit = req.limit || 15;
 
+      var paketCounts = { ALL: 0, PAKET_A: 0, PAKET_B: 0, PAKET_C: 0 };
+      var kelasCounts = {};
+      var dateMap = {};
       var filtered = [];
+
       for (var i = 0; i < allUjian.length; i++) {
         var u = allUjian[i];
         if (mapelFilter && (u.Mata_Pelajaran || '').trim().toLowerCase() !== mapelFilter) continue;
-        if (kelasFilter && kelasFilter !== 'all') {
-          var uk = (u.Tingkat_Kelas || 'Semua Kelas').trim().toLowerCase();
-          if (uk !== 'semua kelas' && uk !== kelasFilter) continue;
-        }
+
         if (searchQ) {
           var hit = (u.Nama_Ujian || '').toLowerCase().indexOf(searchQ) !== -1 ||
                     (u.Mata_Pelajaran || '').toLowerCase().indexOf(searchQ) !== -1 ||
@@ -3217,16 +3281,104 @@ function getSemuaUjian(param) {
                     (u.ID_Ujian || '').toLowerCase().indexOf(searchQ) !== -1;
           if (!hit) continue;
         }
+
+        if (!isAdminScope) {
+          if (kelasFilterNormLow && kelasFilterNormLow !== 'all') {
+            var ukLegacy = (u.Tingkat_Kelas || 'Semua Kelas').trim().toLowerCase();
+            if (ukLegacy !== 'semua kelas' && ukLegacy !== kelasFilterNormLow) continue;
+          }
+          filtered.push(u);
+          continue;
+        }
+
+        var rawUk = (u.Tingkat_Kelas || 'Semua Kelas').trim();
+        var isSemuaKelasExam = (!rawUk || rawUk.toLowerCase() === 'semua kelas');
+        var uKelasNorm = isSemuaKelasExam ? 'Semua Kelas' : normalizeTingkatKelasSoal(rawUk);
+        var uKelasKey = isSemuaKelasExam ? 'SEMUA_KELAS' : uKelasNorm;
+        var uPaketCode = isSemuaKelasExam ? 'ALL_KELAS' : getPaketInfoByKelas(uKelasNorm).code;
+
+        paketCounts.ALL++;
+        if (paketCounts.hasOwnProperty(uPaketCode)) {
+          paketCounts[uPaketCode]++;
+        }
+
+        var matchPaket = (paketFilter === 'ALL' || uPaketCode === paketFilter);
+        if (!matchPaket) continue;
+
+        kelasCounts[uKelasKey] = (kelasCounts[uKelasKey] || 0) + 1;
+
+        var matchKelas = true;
+        if (kelasFilterNormLow && kelasFilterNormLow !== 'all') {
+          if (kelasFilterNormLow === 'semua_kelas') {
+            matchKelas = isSemuaKelasExam;
+          } else {
+            matchKelas = (!isSemuaKelasExam && uKelasNorm.toLowerCase() === kelasFilterNormLow);
+          }
+        }
+        if (!matchKelas) continue;
+
+        var dateIso = normalizeUjianDateIsoServer(u.Tanggal_Ujian) || 'FLEXIBLE';
+        if (!dateMap[dateIso]) {
+          var dInfo = formatIndoDatePartsServer(dateIso === 'FLEXIBLE' ? '' : dateIso, u.Hari_Ujian);
+          dateMap[dateIso] = {
+            tanggalIso: dateIso,
+            hariLabel: dInfo.hariLabel,
+            shortLabel: dInfo.shortLabel,
+            longLabel: dInfo.longLabel,
+            count: 0
+          };
+        }
+        dateMap[dateIso].count++;
+
+        if (tanggalFilter !== 'ALL' && dateIso !== tanggalFilter) continue;
         filtered.push(u);
       }
 
+      var availableDates = [];
+      if (isAdminScope) {
+        var dateKeys = Object.keys(dateMap).sort(function (a, b) {
+          if (a === 'FLEXIBLE') return 1;
+          if (b === 'FLEXIBLE') return -1;
+          return a.localeCompare(b);
+        });
+        for (var dk = 0; dk < dateKeys.length; dk++) {
+          availableDates.push(dateMap[dateKeys[dk]]);
+        }
+
+        filtered.sort(function (a, b) {
+          var da = normalizeUjianDateIsoServer(a.Tanggal_Ujian) || '9999-99-99';
+          var db = normalizeUjianDateIsoServer(b.Tanggal_Ujian) || '9999-99-99';
+          if (da !== db) return da.localeCompare(db);
+
+          var ka = getKelasSortOrder(a.Tingkat_Kelas);
+          var kb = getKelasSortOrder(b.Tingkat_Kelas);
+          if (ka !== kb) return ka - kb;
+
+          var ta = extractExamStartMinutesServer(a.Waktu_Ujian);
+          var tb = extractExamStartMinutesServer(b.Waktu_Ujian);
+          if (ta !== tb) return ta - tb;
+
+          var ma = String(a.Mata_Pelajaran || '').trim().toLowerCase();
+          var mb = String(b.Mata_Pelajaran || '').trim().toLowerCase();
+          if (ma !== mb) return ma.localeCompare(mb);
+
+          return String(a.ID_Ujian || '').localeCompare(String(b.ID_Ujian || ''));
+        });
+      }
+
       var paged = paginateArrayResult(filtered, page, limit);
-      return JSON.stringify({
+      var respObj = {
         status: 'success',
         data: paged.items,
         pagination: paged.pagination,
         serverTimeWib: nowServerWib
-      });
+      };
+      if (isAdminScope) {
+        respObj.paketCounts = paketCounts;
+        respObj.kelasCounts = kelasCounts;
+        respObj.availableDates = availableDates;
+      }
+      return JSON.stringify(respObj);
     }
 
     return JSON.stringify({ status: 'success', data: allUjian, serverTimeWib: nowServerWib });

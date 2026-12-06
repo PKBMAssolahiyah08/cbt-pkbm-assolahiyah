@@ -796,18 +796,74 @@
                     <!-- Sub-Card Ujian -->
                     <div id="adminSubCardUjian"
                         class="bg-white rounded-2xl border border-slate-100 study-card-shadow overflow-hidden">
-                        <div
-                            class="px-6 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2.5">
-                            <div class="flex items-center space-x-2.5">
-                                <h3 class="font-extrabold text-slate-800 text-sm">Seluruh Jadwal Ujian Lintas Kelas</h3>
-                                <span id="adminTotalUjianPill"
-                                    class="bg-[#EBF6F6] text-[#3B9A9C] text-xs font-extrabold px-3 py-1 rounded-full">0
-                                    Ujian</span>
+                        <div class="px-6 py-4 border-b border-slate-100 space-y-3">
+                            <div class="flex flex-wrap items-center justify-between gap-2.5">
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <h3 class="font-extrabold text-slate-800 text-sm">Jadwal Ujian (Per Tanggal & Kelas)</h3>
+                                    <span id="adminTotalUjianPill"
+                                        class="bg-[#EBF6F6] text-[#3B9A9C] text-xs font-extrabold px-3 py-1 rounded-full">0
+                                        Ujian</span>
+                                    <span id="adminUjianActiveFilterBadge"
+                                        class="bg-slate-100 text-slate-600 text-[11px] font-bold px-3 py-1 rounded-full">
+                                        Semua Paket • Semua Kelas • Semua Tanggal
+                                    </span>
+                                </div>
+                                <div class="flex items-center gap-2 w-full sm:w-auto">
+                                    <input type="text" id="adminUjianSearchInput"
+                                        oninput="debounceAction('adminUjianSearch', onAdminUjianSearchChange, 300)"
+                                        placeholder="Cari ujian / mapel / hari / tanggal / token..."
+                                        class="border border-slate-200 rounded-xl px-3.5 py-2 text-xs outline-none focus:border-[#3B9A9C] w-full sm:w-72">
+                                    <button type="button" id="btnResetAdminUjianFilter" onclick="resetAdminUjianFilters()"
+                                        title="Reset semua filter"
+                                        class="hide shrink-0 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 text-xs font-bold transition-colors">
+                                        <i class="fas fa-undo mr-1"></i>Reset
+                                    </button>
+                                </div>
                             </div>
-                            <input type="text" id="adminUjianSearchInput"
-                                oninput="debounceAction('adminUjianSearch', onAdminUjianSearchChange, 300)"
-                                placeholder="Cari ujian / mapel / hari / tanggal / token..."
-                                class="border border-slate-200 rounded-xl px-3.5 py-2 text-xs outline-none focus:border-[#3B9A9C] w-full sm:w-72">
+
+                            <!-- Filter 1: Kelompok Paket -->
+                            <div class="flex flex-wrap items-center gap-1.5 pt-0.5">
+                                <span class="text-[11px] font-extrabold text-slate-500 uppercase tracking-wider mr-1">1.
+                                    Paket:</span>
+                                <button type="button" onclick="selectAdminUjianPaket('ALL')" data-ujian-paket="ALL"
+                                    class="admin-ujian-paket-btn px-3 py-1.5 rounded-xl text-xs font-bold bg-[#3B9A9C] text-white shadow-sm transition-all">
+                                    Semua Paket (<span id="countUjianPaketAll">0</span>)
+                                </button>
+                                <button type="button" onclick="selectAdminUjianPaket('PAKET_A')" data-ujian-paket="PAKET_A"
+                                    class="admin-ujian-paket-btn px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-100 text-slate-600 hover:bg-slate-200 transition-all">
+                                    Paket A (<span id="countUjianPaketA">0</span>)
+                                </button>
+                                <button type="button" onclick="selectAdminUjianPaket('PAKET_B')" data-ujian-paket="PAKET_B"
+                                    class="admin-ujian-paket-btn px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-100 text-slate-600 hover:bg-slate-200 transition-all">
+                                    Paket B (<span id="countUjianPaketB">0</span>)
+                                </button>
+                                <button type="button" onclick="selectAdminUjianPaket('PAKET_C')" data-ujian-paket="PAKET_C"
+                                    class="admin-ujian-paket-btn px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-100 text-slate-600 hover:bg-slate-200 transition-all">
+                                    Paket C (<span id="countUjianPaketC">0</span>)
+                                </button>
+                            </div>
+
+                            <!-- Filter 2: Tingkat Kelas -->
+                            <div class="flex flex-wrap items-center gap-1.5">
+                                <span class="text-[11px] font-extrabold text-slate-500 uppercase tracking-wider mr-1">2.
+                                    Kelas:</span>
+                                <div id="adminUjianKelasPills" class="flex flex-wrap items-center gap-1.5">
+                                    <button type="button" onclick="selectAdminUjianKelas('ALL')"
+                                        class="px-3 py-1 rounded-xl text-xs font-bold bg-[#3B9A9C] text-white shadow-sm transition-all">Semua
+                                        Kelas</button>
+                                </div>
+                            </div>
+
+                            <!-- Filter 3: Tanggal Pelaksanaan -->
+                            <div class="flex flex-wrap items-center gap-1.5">
+                                <span class="text-[11px] font-extrabold text-slate-500 uppercase tracking-wider mr-1">3.
+                                    Tanggal:</span>
+                                <div id="adminUjianTanggalPills" class="flex flex-wrap items-center gap-1.5">
+                                    <button type="button" onclick="selectAdminUjianTanggal('ALL')"
+                                        class="px-3 py-1 rounded-xl text-xs font-bold bg-[#3B9A9C] text-white shadow-sm transition-all">Semua
+                                        Tanggal</button>
+                                </div>
+                            </div>
                         </div>
                         <div class="overflow-x-auto">
                             <table class="w-full text-left border-collapse">

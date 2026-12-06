@@ -1651,15 +1651,9 @@
         let activeTag = (document.activeElement && document.activeElement.tagName) ? document.activeElement.tagName.toUpperCase() : '';
         let isTypingField = (activeTag === 'INPUT' || activeTag === 'TEXTAREA');
 
-        if (keyLower === 'audiovolumedown' || keyLower === 'audiovolumemute' || keyLower === 'mediastop' || e.keyCode === 173 || e.keyCode === 174 || e.keyCode === 179) {
+        if (keyLower === 'audiovolumedown' || keyLower === 'audiovolumemute' || keyLower === 'audiovolumeup' || keyLower === 'mediastop' || e.keyCode === 173 || e.keyCode === 174 || e.keyCode === 175 || e.keyCode === 179) {
             e.preventDefault();
             e.stopPropagation();
-            if (typeof unlockViolationAudioEngine === 'function') {
-                unlockViolationAudioEngine();
-            }
-            if (typeof playViolationAlertAudio === 'function') {
-                playViolationAlertAudio(null, true);
-            }
             return;
         }
         if (keyLower === 'escape' || e.keyCode === 27) {

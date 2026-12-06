@@ -106,6 +106,12 @@
         adminMapelLimit: 15,
         adminMapelPagination: null,
         adminExamSubTab: 'ujian',
+        adminSelectedUjianPaket: 'ALL',
+        adminSelectedUjianKelas: 'ALL',
+        adminSelectedUjianTanggal: 'ALL',
+        adminUjianAvailableDates: [],
+        adminUjianPaketCounts: null,
+        adminUjianKelasCounts: null,
         adminUjianPage: 1,
         adminUjianLimit: 15,
         adminUjianPagination: null,
@@ -416,7 +422,6 @@
                                     activeViolationAudioEl.play().catch(function () { });
                                 } catch (errEl) { }
                             }
-                            notifyAndroidBridgeHardAlarm(true);
                         });
                     } catch (eAct) { }
                 });
@@ -931,7 +936,6 @@
         if (loopUntilAck) {
             isViolationAlarmLockedActive = true;
             lockViolationMediaSession();
-            notifyAndroidBridgeHardAlarm(true);
             startVisualStrobeAlert();
             triggerEmergencyVibration([600, 120, 600, 120, 800], true);
         } else {
