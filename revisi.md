@@ -1,3 +1,3 @@
 # Catatan Revisi (revisi.md)
 
-*(Tidak ada draf revisi tertunda. Peningkatan Multi-Stage Loudness Maximizer pada audio peringatan pelanggaran di Revisi 39 telah diterapkan ke `js-main.html` dan disinkronkan ke `prd.md`.)*
+*(Tidak ada draf revisi tertunda. Perapian header layar pilih peran #view-role di layar HP pada Revisi 40 telah diterapkan ke `index.html` dan disinkronkan ke `prd.md`.)*
