@@ -15,6 +15,7 @@
     let isViolationEpisodeActive = false;
     let violationCooldownUntilMs = 0;
     let lastViolationResumeAudioMs = 0;
+    let autoSubmitExamTimerId = null;
 
     function isExamViolationModalOpen() {
         try {
@@ -1156,6 +1157,21 @@
             ? Math.max(10, parseInt(data.sisa_detik, 10))
             : ((parseInt(data.durasi, 10) || 60) * 60);
         appState.isExamActive = true;
+        appState.isSubmittingExam = false;
+        if (autoSubmitExamTimerId) {
+            clearTimeout(autoSubmitExamTimerId);
+            autoSubmitExamTimerId = null;
+        }
+        let btnMainReset = document.getElementById('btnKumpulkanUjian');
+        if (btnMainReset) {
+            btnMainReset.disabled = false;
+            btnMainReset.innerHTML = 'Kumpulkan';
+        }
+        let btnModalReset = document.getElementById('btnConfirmKumpulkanUjian');
+        if (btnModalReset) {
+            btnModalReset.disabled = false;
+            btnModalReset.innerText = 'Kumpulkan';
+        }
         if (typeof stopRealtimeSyncEngine === 'function') {
             stopRealtimeSyncEngine();
         }
@@ -1401,6 +1417,7 @@
             tutupPreviewSoalUjian();
             return;
         }
+        if (appState.isSubmittingExam) return;
         tutupModalDaftarSoal();
         let total = appState.questions.length;
         let terjawab = Object.keys(appState.answers).length;
@@ -1460,6 +1477,20 @@
             tutupPreviewSoalUjian();
             return;
         }
+        if (appState.isSubmittingExam) return;
+        appState.isSubmittingExam = true;
+        if (autoSubmitExamTimerId) {
+            clearTimeout(autoSubmitExamTimerId);
+            autoSubmitExamTimerId = null;
+        }
+
+        let btnModalConfirm = document.getElementById('btnConfirmKumpulkanUjian');
+        let origModalBtnText = btnModalConfirm ? btnModalConfirm.innerText : 'Kumpulkan';
+        if (btnModalConfirm) {
+            btnModalConfirm.innerHTML = '<i class="fas fa-spinner fa-spin mr-1.5"></i>Mengirim...';
+            btnModalConfirm.disabled = true;
+        }
+
         tutupModalDaftarSoal();
         tutupConfirmSelesai();
         appState.isExamActive = false;
@@ -1514,10 +1545,6 @@
         };
 
         api.withSuccessHandler(function (response) {
-            if (btnSubmit) {
-                btnSubmit.innerHTML = origBtnHtml;
-                btnSubmit.disabled = false;
-            }
             let res = JSON.parse(response);
             if (res.status === 'success') {
                 releaseExamViewportLock();
@@ -1566,15 +1593,29 @@
                 setTimeout(forceScrollScreenTop, 120);
                 if (typeof startRealtimeSyncEngine === 'function') startRealtimeSyncEngine();
             } else {
+                appState.isSubmittingExam = false;
+                if (btnSubmit) {
+                    btnSubmit.innerHTML = origBtnHtml;
+                    btnSubmit.disabled = false;
+                }
+                if (btnModalConfirm) {
+                    btnModalConfirm.innerText = origModalBtnText;
+                    btnModalConfirm.disabled = false;
+                }
                 appState.isExamActive = true;
                 activateExamViewportLock();
                 if (appState.timeLeft > 0) mulaiTimer();
                 showAlert('Gagal Mengirim Jawaban', res.message || 'Terjadi kesalahan saat menyimpan jawaban. Silakan klik Kumpulkan Ujian kembali.', true);
             }
         }).withFailureHandler(function (err) {
+            appState.isSubmittingExam = false;
             if (btnSubmit) {
                 btnSubmit.innerHTML = origBtnHtml;
                 btnSubmit.disabled = false;
+            }
+            if (btnModalConfirm) {
+                btnModalConfirm.innerText = origModalBtnText;
+                btnModalConfirm.disabled = false;
             }
             appState.isExamActive = true;
             activateExamViewportLock();
@@ -1586,6 +1627,21 @@
 
     function kembaliKePortalSetelahUjian() {
         if (typeof appState === 'undefined') return;
+        appState.isSubmittingExam = false;
+        if (autoSubmitExamTimerId) {
+            clearTimeout(autoSubmitExamTimerId);
+            autoSubmitExamTimerId = null;
+        }
+        let btnMainReset = document.getElementById('btnKumpulkanUjian');
+        if (btnMainReset) {
+            btnMainReset.disabled = false;
+            btnMainReset.innerHTML = 'Kumpulkan';
+        }
+        let btnModalReset = document.getElementById('btnConfirmKumpulkanUjian');
+        if (btnModalReset) {
+            btnModalReset.disabled = false;
+            btnModalReset.innerText = 'Kumpulkan';
+        }
         tutupModalDaftarSoal();
         stopExamAntiCheatWatchdog();
         releaseExamViewportLock();
@@ -1670,7 +1726,13 @@
         if (batas > 0 && appState.cheatCount >= batas) {
             stopExamAntiCheatWatchdog();
             showAlert('Batas Pelanggaran Tercapai!', 'Anda terdeteksi "' + alasan + '" sebanyak ' + appState.cheatCount + ' kali. Ujian otomatis dikumpulkan!', true);
-            setTimeout(function () { eksekusiSubmitUjian(true); }, 1800);
+            if (!appState.isSubmittingExam) {
+                if (autoSubmitExamTimerId) clearTimeout(autoSubmitExamTimerId);
+                autoSubmitExamTimerId = setTimeout(function () {
+                    autoSubmitExamTimerId = null;
+                    eksekusiSubmitUjian(true);
+                }, 1800);
+            }
         } else {
             showAlert('Peringatan Pengawas! (' + appState.cheatCount + (batas > 0 ? '/' + batas : '') + ')', 'Terdeteksi aktivitas: ' + alasan + '. Dilarang meninggalkan layar ujian!', true);
         }

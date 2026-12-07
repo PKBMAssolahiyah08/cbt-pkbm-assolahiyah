@@ -203,6 +203,7 @@
         timeLeft: 0,
         cheatCount: 0,
         isExamActive: false,
+        isSubmittingExam: false,
         studentInfo: { nama: '', kelas: '', idUjian: '' }
     };
 
@@ -2650,6 +2651,7 @@
         appState.currentUser = null;
         appState.activeExamData = null;
         appState.isExamActive = false;
+        appState.isSubmittingExam = false;
         notifyAndroidBridgeExamLock(false);
         if (typeof cleanupExamPreviewStateAndUI === 'function') cleanupExamPreviewStateAndUI();
         appState.lastRealtimeVersions = null;

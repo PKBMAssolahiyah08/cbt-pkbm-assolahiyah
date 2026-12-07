@@ -4813,13 +4813,26 @@ function mulaiUjian(idUjian, token) {
 }
 
 function submitHasilUjian(payloadStr) {
+  var lock = LockService.getScriptLock();
+  var lockAcquired = false;
   try {
+    lock.waitLock(15000);
+    lockAcquired = true;
+
     var payload = JSON.parse(payloadStr);
     var ss = SpreadsheetApp.getActiveSpreadsheet();
     var sheetHasil = ss.getSheetByName('Hasil_Ujian');
+    if (!sheetHasil) {
+      return JSON.stringify({ status: 'error', message: 'Sheet Hasil_Ujian tidak ditemukan.' });
+    }
 
     var idUjian = (payload.idUjian || '').trim();
-    var kelasSiswa = (payload.kelas || '').trim();
+    var namaSiswaRaw = (payload.namaSiswa || '').trim();
+    var namaSiswaLow = namaSiswaRaw.toLowerCase();
+    var rawKelasSiswa = (payload.kelas || '').trim();
+    var kelasSiswa = rawKelasSiswa ? (normalizeTingkatKelasSoal(rawKelasSiswa) || rawKelasSiswa) : '';
+    var kelasSiswaLow = kelasSiswa.toLowerCase();
+
     var allUjian = getCachedAllUjian(ss);
     var targetUjian = null;
 
@@ -4857,27 +4870,56 @@ function submitHasilUjian(payloadStr) {
     var nilaiFinalPG = hitungNilaiProporsionalTerbatas(payload.jumlahBenar, totalSoalAcuan, payload.nilaiPG);
     var kkmStandar = mapelUjian ? resolveMapelKKM(ss, mapelUjian, kelasUjian) : DEFAULT_KKM_STANDAR;
     var statusKelulusan = (nilaiFinalPG >= kkmStandar) ? 'Tuntas' : 'Belum Tuntas';
-    
+
+    // Benteng Anti-Duplikat: Cek baris riil di Hasil_Ujian dalam LockService agar 1 ujian per siswa hanya tersimpan 1 kali
+    if (idUjian && namaSiswaLow && sheetHasil.getLastRow() > 1) {
+      var existingHasil = readSheetDataFast(sheetHasil, 8);
+      for (var hIdx = existingHasil.length - 1; hIdx >= 1; hIdx--) {
+        var hRow = existingHasil[hIdx];
+        var hId = String(hRow[0] || '').trim();
+        var hUjianId = String(hRow[1] || '').trim();
+        var hNamaLow = String(hRow[2] || '').trim().toLowerCase();
+        var hKelasLow = normalizeTingkatKelasSoal(String(hRow[3] || '')).toLowerCase();
+        if (hUjianId === idUjian && hNamaLow === namaSiswaLow && (!kelasSiswaLow || !hKelasLow || hKelasLow === kelasSiswaLow)) {
+          var savedNilai = hitungNilaiProporsionalTerbatas(null, 0, hRow[4]);
+          var savedStatus = (savedNilai >= kkmStandar) ? 'Tuntas' : 'Belum Tuntas';
+          clearResultCache();
+          return JSON.stringify({
+            status: 'success',
+            duplicatePrevented: true,
+            message: 'Ujian berhasil diselesaikan!',
+            data: {
+              idHasil: hId,
+              nilaiPG: savedNilai,
+              kkm: kkmStandar,
+              totalSoal: totalSoalAcuan,
+              statusKelulusan: savedStatus
+            }
+          });
+        }
+      }
+    }
+
     var newId = generateSequentialID('Hasil_Ujian', 'RESULT');
     var now = new Date();
     var waktuSelesai = Utilities.formatDate(now, 'Asia/Jakarta', 'dd/MM/yyyy HH:mm:ss');
-    
+
     var rowData = [
       newId,
       idUjian,
-      payload.namaSiswa,
+      namaSiswaRaw,
       kelasSiswa,
       String(nilaiFinalPG),
       payload.jawabanEsai,
       payload.jumlahPelanggaran,
       waktuSelesai
     ];
-    
+
     sheetHasil.appendRow(rowData);
     formatNewAppendedRow(sheetHasil, sheetHasil.getLastRow(), rowData.length);
     SpreadsheetApp.flush();
     clearResultCache();
-    
+
     return JSON.stringify({
       status: 'success',
       message: 'Ujian berhasil diselesaikan!',
@@ -4891,6 +4933,10 @@ function submitHasilUjian(payloadStr) {
     });
   } catch (e) {
     return JSON.stringify({ status: 'error', message: e.toString() });
+  } finally {
+    if (lockAcquired) {
+      try { lock.releaseLock(); } catch (err) {}
+    }
   }
 }
 
