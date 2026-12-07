@@ -1903,7 +1903,7 @@
             renderAdminHasilRows();
             let needsDetailEsaiRefresh = appState.adminHasilList.some(function (h) {
                 let rawE = String(h.Jawaban_Esai || '').trim();
-                return rawE.charAt(0) === '{' && !Array.isArray(h.Detail_Esai);
+                return rawE.charAt(0) === '{' && (!Array.isArray(h.Detail_Esai) || (h.Detail_Esai.length > 0 && !h.Detail_Esai[0].mapel));
             });
             if (!cacheEntry.isStale && !needsDetailEsaiRefresh) return;
         } else if (!silent) {

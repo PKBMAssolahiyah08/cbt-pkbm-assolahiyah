@@ -2854,14 +2854,60 @@
         }
     }
 
-    function findSoalDetailLocallyForEditNilai(idSoal) {
+    function normalizeKelasForSoalKeyFrontend(rawKelas) {
+        let s = String(rawKelas || '').trim();
+        let low = s.toLowerCase();
+        if (!s || low === '-' || low === 'all' || low === 'semua kelas') return '';
+        if (/^\d+$/.test(s)) return 'KELAS ' + s;
+        let m = low.match(/^kelas\s*(\d+)$/);
+        if (m) return 'KELAS ' + m[1];
+        return s.replace(/\s+/g, ' ').toUpperCase();
+    }
+
+    function buildScopedSoalLookupKeyFrontend(mapelName, kelasName, idSoal) {
+        let m = String(mapelName || '').trim().replace(/\s+/g, ' ').toUpperCase();
+        let k = normalizeKelasForSoalKeyFrontend(kelasName);
+        let id = String(idSoal || '').trim().toUpperCase();
+        return m + '|' + k + '|' + id;
+    }
+
+    function findSoalDetailLocallyForEditNilai(idSoal, targetMapel, targetKelas) {
         let normId = String(idSoal || '').trim().toUpperCase();
         if (!normId) return null;
 
-        let mediaUrl = (appState.essayMediaMap && appState.essayMediaMap[normId]) ? appState.essayMediaMap[normId] : '';
-        let fallbackObj = (appState.editNilaiFallbackSoalMap && appState.editNilaiFallbackSoalMap[normId]) ? appState.editNilaiFallbackSoalMap[normId] : null;
+        let cleanMapel = String(targetMapel || '').trim().replace(/\s+/g, ' ');
+        let cleanMapelLow = cleanMapel.toLowerCase();
+        let cleanKelasNorm = normalizeKelasForSoalKeyFrontend(targetKelas);
+        let scopedKey = cleanMapel ? buildScopedSoalLookupKeyFrontend(cleanMapel, targetKelas, normId) : '';
+        let mapelKey = cleanMapel ? buildScopedSoalLookupKeyFrontend(cleanMapel, '', normId) : '';
+
+        let mediaUrl = '';
+        if (appState.essayMediaMap) {
+            if (scopedKey && appState.essayMediaMap[scopedKey]) mediaUrl = appState.essayMediaMap[scopedKey];
+            else if (mapelKey && appState.essayMediaMap[mapelKey]) mediaUrl = appState.essayMediaMap[mapelKey];
+            else if (!cleanMapel && appState.essayMediaMap[normId]) mediaUrl = appState.essayMediaMap[normId];
+        }
+
+        let fallbackObj = null;
+        if (appState.editNilaiFallbackSoalMap) {
+            if (scopedKey && appState.editNilaiFallbackSoalMap[scopedKey]) fallbackObj = appState.editNilaiFallbackSoalMap[scopedKey];
+            else if (mapelKey && appState.editNilaiFallbackSoalMap[mapelKey]) fallbackObj = appState.editNilaiFallbackSoalMap[mapelKey];
+            else if (!cleanMapel && appState.editNilaiFallbackSoalMap[normId]) fallbackObj = appState.editNilaiFallbackSoalMap[normId];
+        }
+
         let localMatch = Array.isArray(appState.guruRawSoal)
-            ? appState.guruRawSoal.find(function (s) { return String((s && s.ID_Soal) || '').trim().toUpperCase() === normId; })
+            ? appState.guruRawSoal.find(function (s) {
+                if (!s || String(s.ID_Soal || '').trim().toUpperCase() !== normId) return false;
+                if (cleanMapelLow) {
+                    let sMapelLow = String(s.Mata_Pelajaran || '').trim().replace(/\s+/g, ' ').toLowerCase();
+                    if (sMapelLow !== cleanMapelLow) return false;
+                }
+                if (cleanKelasNorm) {
+                    let sKelasNorm = normalizeKelasForSoalKeyFrontend(s.Tingkat_Kelas);
+                    if (sKelasNorm && sKelasNorm !== cleanKelasNorm) return false;
+                }
+                return true;
+            })
             : null;
 
         let pertanyaan = '';
@@ -2879,13 +2925,26 @@
         let entries = [];
         if (!hasilObj) return entries;
 
+        let targetMapel = String(hasilObj.Mata_Pelajaran || '').trim();
+        let targetKelas = String(hasilObj.Kelas || hasilObj.Tingkat_Kelas_Ujian || '').trim();
+        let targetMapelLow = targetMapel.replace(/\s+/g, ' ').toLowerCase();
+
         if (Array.isArray(hasilObj.Detail_Esai) && hasilObj.Detail_Esai.length > 0) {
             hasilObj.Detail_Esai.forEach(function (d) {
                 if (!d) return;
                 let idS = String(d.idSoal || '').trim();
-                let local = findSoalDetailLocallyForEditNilai(idS);
-                let tanya = String(d.pertanyaan || '').trim() || (local ? local.pertanyaan : '');
-                let gambar = String(d.gambarUrl || '').trim() || (local ? local.gambarUrl : '');
+                let dMapel = String(d.mapel || '').trim().replace(/\s+/g, ' ').toLowerCase();
+                let effMapel = targetMapel || String(d.mapel || '').trim();
+                let effKelas = targetKelas || String(d.kelas || '').trim();
+                let isDetailTrusted = (dMapel && targetMapelLow && dMapel === targetMapelLow) || (!targetMapelLow && !!String(d.pertanyaan || '').trim());
+
+                let local = findSoalDetailLocallyForEditNilai(idS, effMapel, effKelas);
+                let tanya = isDetailTrusted
+                    ? (String(d.pertanyaan || '').trim() || (local ? local.pertanyaan : ''))
+                    : (local ? local.pertanyaan : '');
+                let gambar = isDetailTrusted
+                    ? (String(d.gambarUrl || '').trim() || (local ? local.gambarUrl : ''))
+                    : (local ? local.gambarUrl : '');
                 let jawab = (d.jawaban !== undefined && d.jawaban !== null) ? String(d.jawaban).trim() : '';
                 entries.push({
                     idSoal: idS,
@@ -2904,7 +2963,7 @@
                 let keys = Object.keys(parsedEsai || {});
                 keys.forEach(function (k) {
                     let idS = String(k || '').trim();
-                    let local = findSoalDetailLocallyForEditNilai(idS);
+                    let local = findSoalDetailLocallyForEditNilai(idS, targetMapel, targetKelas);
                     let ansRaw = parsedEsai[k];
                     let jawab = (ansRaw !== undefined && ansRaw !== null) ? String(ansRaw).trim() : '';
                     entries.push({
@@ -2979,10 +3038,21 @@
                     res.data.forEach(function (s) {
                         let sid = String((s && s.ID_Soal) || '').trim().toUpperCase();
                         if (sid) {
-                            appState.editNilaiFallbackSoalMap[sid] = {
+                            let sItemObj = {
                                 pertanyaan: String(s.Pertanyaan || '').trim(),
                                 gambarUrl: String(s.Gambar_URL || '').trim()
                             };
+                            let sMapelVal = String(s.Mata_Pelajaran || mapelName || '').trim();
+                            let sKelasVal = String(s.Tingkat_Kelas || kelasName || '').trim();
+                            if (sMapelVal) {
+                                appState.editNilaiFallbackSoalMap[buildScopedSoalLookupKeyFrontend(sMapelVal, sKelasVal, sid)] = sItemObj;
+                                let mKey = buildScopedSoalLookupKeyFrontend(sMapelVal, '', sid);
+                                if (!appState.editNilaiFallbackSoalMap[mKey]) {
+                                    appState.editNilaiFallbackSoalMap[mKey] = sItemObj;
+                                }
+                            } else {
+                                appState.editNilaiFallbackSoalMap[sid] = sItemObj;
+                            }
                         }
                     });
                 }

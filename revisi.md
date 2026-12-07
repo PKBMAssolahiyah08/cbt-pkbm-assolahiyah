@@ -1,3 +1,3 @@
 # Catatan Revisi (revisi.md)
 
-*(Tidak ada draf revisi tertunda. Perapian header layar pilih peran #view-role di layar HP pada Revisi 40 telah diterapkan ke `index.html` dan disinkronkan ke `prd.md`.)*
+*(Tidak ada draf revisi tertunda. Perbaikan pencocokan soal esai berbasis Mapel + Kelas + ID_Soal untuk koreksi Guru & Admin pada Revisi 41 telah diterapkan dan disinkronkan ke `prd.md`.)*
