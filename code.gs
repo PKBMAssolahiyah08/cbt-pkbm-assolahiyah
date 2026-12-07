@@ -78,6 +78,7 @@ function doPost(e) {
       getSemuaHasilUjian: getSemuaHasilUjian,
       updateNilaiHasilUjian: updateNilaiHasilUjian,
       hapusHasilUjian: hapusHasilUjian,
+      hapusDuplikatHasilUjian: hapusDuplikatHasilUjian,
       getPengaturanSistem: getPengaturanSistem,
       simpanPengaturanSistem: simpanPengaturanSistem,
       jalankanSetupDatabaseDariWeb: jalankanSetupDatabaseDariWeb,
@@ -806,29 +807,41 @@ function isMapelBelumDiampu(idGuru, namaGuru) {
   return false;
 }
 
-function resolveMapelInfoByNameAndKelas(ss, mapelName, tingkatKelas) {
-  var cleanMapel = (mapelName || '').trim().toLowerCase();
-  var cleanKelas = normalizeTingkatKelasSoal(tingkatKelas).toLowerCase();
-  if (!cleanMapel) return null;
-
-  var allMapel = getCachedAllMapel(ss);
-  var fallbackMatch = null;
-
-  for (var i = 0; i < allMapel.length; i++) {
-    var m = allMapel[i];
+function buildMapelLookupIndexServer(allMapel) {
+  var byScoped = {};
+  var byNameFallback = {};
+  var list = Array.isArray(allMapel) ? allMapel : [];
+  for (var i = 0; i < list.length; i++) {
+    var m = list[i];
+    if (!m) continue;
     var mName = (m.Nama_Mapel || '').trim().toLowerCase();
+    if (!mName) continue;
     var mKelas = normalizeTingkatKelasSoal(m.Tingkat_Kelas).toLowerCase();
-    if (mName === cleanMapel) {
-      if (cleanKelas && cleanKelas !== 'semua kelas' && mKelas === cleanKelas) {
-        return m;
-      }
-      if (!fallbackMatch) {
-        fallbackMatch = m;
-      }
+    var scopedKey = mName + '||' + mKelas;
+    if (!byScoped[scopedKey]) {
+      byScoped[scopedKey] = m;
+    }
+    if (!byNameFallback[mName]) {
+      byNameFallback[mName] = m;
     }
   }
+  return { byScoped: byScoped, byNameFallback: byNameFallback };
+}
 
-  return fallbackMatch;
+function findMapelInLookupIndexServer(mapelIndex, mapelName, tingkatKelas) {
+  var cleanMapel = (mapelName || '').trim().toLowerCase();
+  if (!cleanMapel || !mapelIndex) return null;
+  var cleanKelas = normalizeTingkatKelasSoal(tingkatKelas).toLowerCase();
+  if (cleanKelas && cleanKelas !== 'semua kelas') {
+    var exact = mapelIndex.byScoped[cleanMapel + '||' + cleanKelas];
+    if (exact) return exact;
+  }
+  return mapelIndex.byNameFallback[cleanMapel] || null;
+}
+
+function resolveMapelInfoByNameAndKelas(ss, mapelName, tingkatKelas) {
+  var mapelIndex = buildMapelLookupIndexServer(getCachedAllMapel(ss));
+  return findMapelInLookupIndexServer(mapelIndex, mapelName, tingkatKelas);
 }
 
 function resolveMapelKKM(ss, mapelName, tingkatKelas) {
@@ -1100,6 +1113,62 @@ function getCachedAllUsers(ss) {
   return result;
 }
 
+function buildGuruNipMapsFromList(guruList) {
+  var byId = {};
+  var byName = {};
+  var list = Array.isArray(guruList) ? guruList : [];
+  for (var g = 0; g < list.length; g++) {
+    var item = list[g];
+    if (!item) continue;
+    var gIdKey = (item.ID_User || '').trim().toLowerCase();
+    var gNameKey = (item.Nama_Lengkap || '').trim().toLowerCase();
+    var gNipVal = (item.NIP || '').trim();
+    if (gIdKey && gNipVal) byId[gIdKey] = gNipVal;
+    if (gNameKey && gNipVal) byName[gNameKey] = gNipVal;
+  }
+  return { byId: byId, byName: byName };
+}
+
+function getCachedGuruNipMaps(ss) {
+  var cache = CacheService.getScriptCache();
+  var authVer = getAuthCacheVersion(cache);
+  var nipCacheKey = 'GURU_NIP_MAP_V1_' + authVer;
+
+  var cachedJson = cache.get(nipCacheKey);
+  if (cachedJson) {
+    try { return JSON.parse(cachedJson); } catch (e) {}
+  }
+
+  // Gunakan USERS_ALL cache bila sudah hangat, jika belum baca sheet Akun_Guru saja (hindari scan seluruh sheet siswa)
+  var fullUsersJson = getSafeLargeCache(cache, 'USERS_ALL_V' + authVer);
+  if (fullUsersJson) {
+    try {
+      var parsedUsers = JSON.parse(fullUsersJson);
+      var mapsFromUsers = buildGuruNipMapsFromList(parsedUsers && parsedUsers.guru);
+      try { cache.put(nipCacheKey, JSON.stringify(mapsFromUsers), 21600); } catch (e) {}
+      return mapsFromUsers;
+    } catch (e) {}
+  }
+
+  var guruOnlyList = [];
+  var sheetGuru = ss.getSheetByName('Akun_Guru');
+  if (sheetGuru && sheetGuru.getLastRow() > 1) {
+    var dataGuru = readSheetDataFast(sheetGuru, 5);
+    for (var g = 1; g < dataGuru.length; g++) {
+      if (!dataGuru[g][0] && !dataGuru[g][3]) continue;
+      guruOnlyList.push({
+        ID_User: dataGuru[g][0],
+        Nama_Lengkap: dataGuru[g][1],
+        NIP: dataGuru[g][2]
+      });
+    }
+  }
+
+  var maps = buildGuruNipMapsFromList(guruOnlyList);
+  try { cache.put(nipCacheKey, JSON.stringify(maps), 21600); } catch (e) {}
+  return maps;
+}
+
 function buildScopedSoalLookupKeyServer(mapelName, kelasName, idSoal) {
   var m = String(mapelName || '').trim().replace(/\s+/g, ' ').toUpperCase();
   var rawK = String(kelasName || '').trim();
@@ -1155,13 +1224,44 @@ function buildDetailEsaiHasilList(rawJawabanEsai, soalMetaIndex, targetMapel, ta
   return list;
 }
 
+function buildSoalMetaIndexServer(allSoal) {
+  var soalMetaIndex = { byScoped: {}, byMapel: {}, byIdFallback: {} };
+  var list = Array.isArray(allSoal) ? allSoal : [];
+  for (var sIdx = 0; sIdx < list.length; sIdx++) {
+    var sObj = list[sIdx];
+    if (!sObj) continue;
+    var sIdKey = String(sObj.ID_Soal || '').trim().toUpperCase();
+    if (!sIdKey) continue;
+    var sMapelClean = String(sObj.Mata_Pelajaran || '').trim();
+    var sKelasClean = normalizeTingkatKelasSoal(sObj.Tingkat_Kelas || '');
+    var rawImg = String(sObj.Gambar_URL || '').trim();
+    var metaItem = {
+      pertanyaan: String(sObj.Pertanyaan || '').trim(),
+      hasGambar: !!rawImg,
+      gambarUrl: rawImg,
+      mapel: sMapelClean,
+      kelas: sKelasClean
+    };
+    var scopedKey = buildScopedSoalLookupKeyServer(sMapelClean, sKelasClean, sIdKey);
+    var mapelKey = buildScopedSoalLookupKeyServer(sMapelClean, '', sIdKey);
+    soalMetaIndex.byScoped[scopedKey] = metaItem;
+    if (!soalMetaIndex.byMapel[mapelKey]) {
+      soalMetaIndex.byMapel[mapelKey] = metaItem;
+    }
+    if (!soalMetaIndex.byIdFallback[sIdKey]) {
+      soalMetaIndex.byIdFallback[sIdKey] = metaItem;
+    }
+  }
+  return soalMetaIndex;
+}
+
 function getCachedAllHasil(ss) {
   var cache = CacheService.getScriptCache();
   var resultVer = getResultCacheVersion(cache);
   var masterVer = getMasterCacheVersion(cache);
   var examVer = getExamCacheVersion(cache);
   var authVer = getAuthCacheVersion(cache);
-  var cacheKey = 'HASIL_ALL_V3_' + resultVer + '_M' + masterVer + '_E' + examVer + '_A' + authVer;
+  var cacheKey = 'HASIL_ALL_V4_' + resultVer + '_M' + masterVer + '_E' + examVer + '_A' + authVer;
 
   var cachedJson = getSafeLargeCache(cache, cacheKey);
   if (cachedJson) {
@@ -1170,32 +1270,6 @@ function getCachedAllHasil(ss) {
 
   var sheet = ss.getSheetByName('Hasil_Ujian');
   if (!sheet || sheet.getLastRow() <= 1) return [];
-
-  var allSoal = getCachedAllSoal(ss);
-  var soalMetaIndex = { byScoped: {}, byMapel: {}, byIdFallback: {} };
-  for (var sIdx = 0; sIdx < allSoal.length; sIdx++) {
-    var sObj = allSoal[sIdx];
-    var sIdKey = String(sObj.ID_Soal || '').trim().toUpperCase();
-    var sMapelClean = String(sObj.Mata_Pelajaran || '').trim();
-    var sKelasClean = normalizeTingkatKelasSoal(sObj.Tingkat_Kelas || '');
-    if (sIdKey) {
-      var metaItem = {
-        pertanyaan: String(sObj.Pertanyaan || '').trim(),
-        hasGambar: !!String(sObj.Gambar_URL || '').trim(),
-        mapel: sMapelClean,
-        kelas: sKelasClean
-      };
-      var scopedKey = buildScopedSoalLookupKeyServer(sMapelClean, sKelasClean, sIdKey);
-      var mapelKey = buildScopedSoalLookupKeyServer(sMapelClean, '', sIdKey);
-      soalMetaIndex.byScoped[scopedKey] = metaItem;
-      if (!soalMetaIndex.byMapel[mapelKey]) {
-        soalMetaIndex.byMapel[mapelKey] = metaItem;
-      }
-      if (!soalMetaIndex.byIdFallback[sIdKey]) {
-        soalMetaIndex.byIdFallback[sIdKey] = metaItem;
-      }
-    }
-  }
 
   var allUjian = getCachedAllUjian(ss);
   var ujianMetaMap = {};
@@ -1210,17 +1284,10 @@ function getCachedAllHasil(ss) {
     }
   }
 
-  var allUsers = getCachedAllUsers(ss);
-  var guruList = (allUsers && allUsers.guru) ? allUsers.guru : [];
-  var guruNipById = {};
-  var guruNipByName = {};
-  for (var g = 0; g < guruList.length; g++) {
-    var gIdKey = (guruList[g].ID_User || '').trim().toLowerCase();
-    var gNameKey = (guruList[g].Nama_Lengkap || '').trim().toLowerCase();
-    var gNipVal = (guruList[g].NIP || '').trim();
-    if (gIdKey && gNipVal) guruNipById[gIdKey] = gNipVal;
-    if (gNameKey && gNipVal) guruNipByName[gNameKey] = gNipVal;
-  }
+  var mapelIndex = buildMapelLookupIndexServer(getCachedAllMapel(ss));
+  var guruNipMaps = getCachedGuruNipMaps(ss);
+  var guruNipById = guruNipMaps.byId || {};
+  var guruNipByName = guruNipMaps.byName || {};
 
   var data = readSheetDataFast(sheet, 8);
   var headers = data[0];
@@ -1241,7 +1308,7 @@ function getCachedAllHasil(ss) {
     obj.Nama_Ujian = uMeta ? uMeta.namaUjian : '';
     obj.Tingkat_Kelas_Ujian = uMeta ? uMeta.kelas : '';
 
-    var mapelInfo = uMeta ? resolveMapelInfoByNameAndKelas(ss, uMeta.mapel, obj.Kelas || uMeta.kelas) : null;
+    var mapelInfo = uMeta ? findMapelInLookupIndexServer(mapelIndex, uMeta.mapel, obj.Kelas || uMeta.kelas) : null;
     var kkmVal = mapelInfo ? parseInt(normalizeMapelKKMValue(mapelInfo.KKM), 10) : DEFAULT_KKM_STANDAR;
     if (isNaN(kkmVal)) kkmVal = DEFAULT_KKM_STANDAR;
     obj.KKM = kkmVal;
@@ -1257,9 +1324,6 @@ function getCachedAllHasil(ss) {
     }
     obj.Guru_Pengampu = guruPengampu;
     obj.NIP_Guru = nipGuru;
-    var targetHasilMapel = uMeta ? uMeta.mapel : '';
-    var targetHasilKelas = obj.Kelas || (uMeta ? uMeta.kelas : '');
-    obj.Detail_Esai = buildDetailEsaiHasilList(obj.Jawaban_Esai, soalMetaIndex, targetHasilMapel, targetHasilKelas);
 
     hasilList.push(obj);
   }
@@ -1718,6 +1782,7 @@ function loginUser(payloadStr) {
       if (role === 'admin') {
         fastResp.initialAdminSummary = buildAdminDashboardSummaryData(ss);
         fastResp.initialMasterMapel = getCachedAllMapel(ss);
+        fastResp.initialAdminHasil = buildAdminInitialHasilPayload(ss);
       } else if (role === 'guru') {
         fastResp.initialGuruData = buildGuruKelasDanMapelData(ss, cachedAcc.profile.ID_Guru, cachedAcc.profile.Nama_Lengkap);
       } else {
@@ -1755,7 +1820,8 @@ function loginUser(payloadStr) {
               serverTimeWib: nowServerWib,
               data: adminProfile,
               initialAdminSummary: buildAdminDashboardSummaryData(ss),
-              initialMasterMapel: getCachedAllMapel(ss)
+              initialMasterMapel: getCachedAllMapel(ss),
+              initialAdminHasil: buildAdminInitialHasilPayload(ss)
             });
           }
         }
@@ -1777,7 +1843,8 @@ function loginUser(payloadStr) {
           serverTimeWib: nowServerWib,
           data: defaultAdmin,
           initialAdminSummary: buildAdminDashboardSummaryData(ss),
-          initialMasterMapel: getCachedAllMapel(ss)
+          initialMasterMapel: getCachedAllMapel(ss),
+          initialAdminHasil: buildAdminInitialHasilPayload(ss)
         });
       }
       return JSON.stringify({ status: 'error', message: 'Email/Username atau Kata Sandi Admin tidak valid!' });
@@ -1940,6 +2007,7 @@ function getSiswaByKelas(param) {
         Nama_Lengkap: u.Nama_Lengkap,
         NISN: u.NISN || u.Identitas_Login,
         Username: u.Username,
+        Kata_Sandi: u.Kata_Sandi || '',
         Identitas_Login: u.NISN || u.Identitas_Login,
         Peran: 'siswa',
         Kelas: kelasSiswa
@@ -2845,186 +2913,221 @@ function hapusSemuaSoalBatch(payloadStr) {
   }
 }
 
+function hydratePagedHasilEsaiAndMedia(ss, items) {
+  var list = Array.isArray(items) ? items : [];
+  var essayMediaMap = {};
+  var hasAnyJsonEsai = false;
+
+  for (var i = 0; i < list.length; i++) {
+    var rawE = String((list[i] && list[i].Jawaban_Esai) || '').trim();
+    if (rawE && rawE.charAt(0) === '{') {
+      hasAnyJsonEsai = true;
+      break;
+    }
+  }
+
+  var soalMetaIndex = hasAnyJsonEsai ? buildSoalMetaIndexServer(getCachedAllSoal(ss)) : null;
+  var hydratedItems = [];
+
+  for (var p = 0; p < list.length; p++) {
+    var src = list[p];
+    var copy = {};
+    for (var k in src) {
+      if (src.hasOwnProperty(k)) {
+        copy[k] = src[k];
+      }
+    }
+
+    if (!soalMetaIndex) {
+      copy.Detail_Esai = [];
+      hydratedItems.push(copy);
+      continue;
+    }
+
+    var hMapel = String(copy.Mata_Pelajaran || '').trim();
+    var hKelas = String(copy.Kelas || copy.Tingkat_Kelas_Ujian || '').trim();
+    var detList = buildDetailEsaiHasilList(copy.Jawaban_Esai, soalMetaIndex, hMapel, hKelas);
+    copy.Detail_Esai = detList;
+
+    for (var d = 0; d < detList.length; d++) {
+      var det = detList[d];
+      if (!det || !det.hasGambar || !det.idSoal) continue;
+      var detId = String(det.idSoal).trim().toUpperCase();
+      var effMapel = String(det.mapel || hMapel).trim();
+      var effKelas = String(det.kelas || hKelas).trim();
+      var resolvedMeta = resolveScopedSoalMetaServer(soalMetaIndex, hMapel || effMapel, hKelas || effKelas, detId);
+      if (!resolvedMeta || !resolvedMeta.gambarUrl) continue;
+
+      if (effMapel) {
+        var metaScopedKey = buildScopedSoalLookupKeyServer(effMapel, effKelas, detId);
+        essayMediaMap[metaScopedKey] = resolvedMeta.gambarUrl;
+        if (hMapel || hKelas) {
+          var hasilScopedKey = buildScopedSoalLookupKeyServer(hMapel || effMapel, hKelas, detId);
+          essayMediaMap[hasilScopedKey] = resolvedMeta.gambarUrl;
+        }
+        var mapelOnlyKey = buildScopedSoalLookupKeyServer(effMapel, '', detId);
+        if (!essayMediaMap[mapelOnlyKey]) {
+          essayMediaMap[mapelOnlyKey] = resolvedMeta.gambarUrl;
+        }
+      } else if (!essayMediaMap[detId]) {
+        essayMediaMap[detId] = resolvedMeta.gambarUrl;
+      }
+    }
+
+    hydratedItems.push(copy);
+  }
+
+  return { items: hydratedItems, essayMediaMap: essayMediaMap };
+}
+
+function querySemuaHasilUjianData(ss, reqObj) {
+  var allHasil = getCachedAllHasil(ss);
+
+  var req = reqObj || {};
+  var exportAll = !!req.exportAll;
+  var isPaginated = !exportAll;
+  var kelasFilter = String(req.kelas || 'ALL').trim();
+  var mapelFilterRaw = String(req.mapel || '').trim();
+  var idUjianFilter = String(req.idUjian || '').trim();
+  var searchQ = String(req.search || '').trim().toLowerCase();
+  var page = req.page || 1;
+  var limit = req.limit || 15;
+
+  var mapelFilter = (mapelFilterRaw.toLowerCase() === 'all') ? '' : mapelFilterRaw.toLowerCase();
+  var kelasFilterNorm = (kelasFilter && kelasFilter.toUpperCase() !== 'ALL')
+    ? normalizeTingkatKelasSoal(kelasFilter).toLowerCase()
+    : 'all';
+
+  var availableMapelMap = {};
+  var allMasterMapel = getCachedAllMapel(ss);
+  var guruNipMaps = getCachedGuruNipMaps(ss);
+  var guruNipById = guruNipMaps.byId || {};
+  var guruNipByName = guruNipMaps.byName || {};
+
+  for (var mIdx = 0; mIdx < allMasterMapel.length; mIdx++) {
+    var mm = allMasterMapel[mIdx];
+    var mmNama = (mm.Nama_Mapel || '').trim();
+    var mmKelasNorm = normalizeTingkatKelasSoal(mm.Tingkat_Kelas).toLowerCase();
+    if (!mmNama) continue;
+    if (kelasFilterNorm !== 'all' && mmKelasNorm !== kelasFilterNorm) continue;
+
+    var mKey = mmNama.toLowerCase();
+    var gName = !isMapelBelumDiampu(mm.ID_Guru, mm.Nama_Guru) ? (mm.Nama_Guru || '').trim() : '';
+    var gNipVal = gName ? (guruNipById[(mm.ID_Guru || '').trim().toLowerCase()] || guruNipByName[gName.toLowerCase()] || '') : '';
+    if (!availableMapelMap[mKey]) {
+      availableMapelMap[mKey] = {
+        namaMapel: mmNama,
+        jumlahHasil: 0,
+        guruPengampu: gName,
+        nipGuru: gNipVal
+      };
+    }
+  }
+
+  var filtered = [];
+  for (var i = 0; i < allHasil.length; i++) {
+    var obj = allHasil[i];
+    var rowKelasNorm = normalizeTingkatKelasSoal(obj.Kelas || '').toLowerCase();
+    var rowMapelClean = (obj.Mata_Pelajaran || '').trim();
+    var rowMapelLower = rowMapelClean.toLowerCase();
+    var rowUjianId = (obj.ID_Ujian || '').trim();
+
+    if (kelasFilterNorm !== 'all' && rowKelasNorm !== kelasFilterNorm) {
+      continue;
+    }
+
+    if (rowMapelClean) {
+      if (!availableMapelMap[rowMapelLower]) {
+        availableMapelMap[rowMapelLower] = {
+          namaMapel: rowMapelClean,
+          jumlahHasil: 0,
+          guruPengampu: (obj.Guru_Pengampu || '').trim(),
+          nipGuru: (obj.NIP_Guru || '').trim()
+        };
+      }
+      availableMapelMap[rowMapelLower].jumlahHasil++;
+    }
+
+    if (mapelFilter && rowMapelLower !== mapelFilter) {
+      continue;
+    }
+    if (idUjianFilter && idUjianFilter.toUpperCase() !== 'ALL' && rowUjianId !== idUjianFilter) {
+      continue;
+    }
+    if (searchQ) {
+      var hit = (obj.Nama_Siswa || '').toLowerCase().indexOf(searchQ) !== -1 ||
+                rowUjianId.toLowerCase().indexOf(searchQ) !== -1 ||
+                (obj.ID_Hasil || '').toLowerCase().indexOf(searchQ) !== -1 ||
+                rowMapelLower.indexOf(searchQ) !== -1 ||
+                (obj.Nama_Ujian || '').toLowerCase().indexOf(searchQ) !== -1;
+      if (!hit) continue;
+    }
+    filtered.push(obj);
+  }
+
+  var availableMapel = [];
+  for (var key in availableMapelMap) {
+    if (availableMapelMap.hasOwnProperty(key)) {
+      availableMapel.push(availableMapelMap[key]);
+    }
+  }
+  availableMapel.sort(function (a, b) {
+    return String(a.namaMapel || '').localeCompare(String(b.namaMapel || ''));
+  });
+
+  if (isPaginated) {
+    var paged = paginateArrayResult(filtered, page, limit);
+    var hydrated = hydratePagedHasilEsaiAndMedia(ss, paged.items);
+    return {
+      status: 'success',
+      data: hydrated.items,
+      pagination: paged.pagination,
+      availableMapel: availableMapel,
+      essayMediaMap: hydrated.essayMediaMap
+    };
+  }
+
+  return {
+    status: 'success',
+    data: filtered,
+    availableMapel: availableMapel
+  };
+}
+
+function buildAdminInitialHasilPayload(ss) {
+  try {
+    return querySemuaHasilUjianData(ss, {
+      kelas: 'ALL',
+      mapel: '',
+      search: '',
+      page: 1,
+      limit: 15
+    });
+  } catch (e) {
+    return null;
+  }
+}
+
 function getSemuaHasilUjian(param) {
   try {
     var ss = SpreadsheetApp.getActiveSpreadsheet();
-    var allHasil = getCachedAllHasil(ss);
-
-    var isPaginated = false;
-    var exportAll = false;
-    var kelasFilter = 'ALL';
-    var mapelFilterRaw = '';
-    var idUjianFilter = '';
-    var searchQ = '';
-    var page = 1;
-    var limit = 15;
+    var reqObj = {
+      exportAll: false,
+      kelas: 'ALL',
+      mapel: '',
+      idUjian: '',
+      search: '',
+      page: 1,
+      limit: 15
+    };
 
     if (param && typeof param === 'string' && param.trim().indexOf('{') === 0) {
-      var req = JSON.parse(param);
-      exportAll = !!req.exportAll;
-      isPaginated = !exportAll;
-      kelasFilter = (req.kelas || 'ALL').trim();
-      mapelFilterRaw = (req.mapel || '').trim();
-      idUjianFilter = (req.idUjian || '').trim();
-      searchQ = (req.search || '').trim().toLowerCase();
-      page = req.page || 1;
-      limit = req.limit || 15;
+      reqObj = JSON.parse(param);
     } else if (param) {
-      kelasFilter = String(param).trim();
+      reqObj.kelas = String(param).trim();
     }
 
-    var mapelFilter = (mapelFilterRaw.toLowerCase() === 'all') ? '' : mapelFilterRaw.toLowerCase();
-    var kelasFilterNorm = (kelasFilter && kelasFilter.toUpperCase() !== 'ALL')
-      ? normalizeTingkatKelasSoal(kelasFilter).toLowerCase()
-      : 'all';
-
-    var availableMapelMap = {};
-    var allMasterMapel = getCachedAllMapel(ss);
-    var allUsers = getCachedAllUsers(ss);
-    var guruList = (allUsers && allUsers.guru) ? allUsers.guru : [];
-    var guruNipById = {};
-    var guruNipByName = {};
-    for (var gIdx = 0; gIdx < guruList.length; gIdx++) {
-      var gIdKey = (guruList[gIdx].ID_User || '').trim().toLowerCase();
-      var gNameKey = (guruList[gIdx].Nama_Lengkap || '').trim().toLowerCase();
-      var gNip = (guruList[gIdx].NIP || '').trim();
-      if (gIdKey && gNip) guruNipById[gIdKey] = gNip;
-      if (gNameKey && gNip) guruNipByName[gNameKey] = gNip;
-    }
-
-    for (var mIdx = 0; mIdx < allMasterMapel.length; mIdx++) {
-      var mm = allMasterMapel[mIdx];
-      var mmNama = (mm.Nama_Mapel || '').trim();
-      var mmKelasNorm = normalizeTingkatKelasSoal(mm.Tingkat_Kelas).toLowerCase();
-      if (!mmNama) continue;
-      if (kelasFilterNorm !== 'all' && mmKelasNorm !== kelasFilterNorm) continue;
-
-      var mKey = mmNama.toLowerCase();
-      var gName = !isMapelBelumDiampu(mm.ID_Guru, mm.Nama_Guru) ? (mm.Nama_Guru || '').trim() : '';
-      var gNipVal = gName ? (guruNipById[(mm.ID_Guru || '').trim().toLowerCase()] || guruNipByName[gName.toLowerCase()] || '') : '';
-      if (!availableMapelMap[mKey]) {
-        availableMapelMap[mKey] = {
-          namaMapel: mmNama,
-          jumlahHasil: 0,
-          guruPengampu: gName,
-          nipGuru: gNipVal
-        };
-      }
-    }
-
-    var filtered = [];
-    for (var i = 0; i < allHasil.length; i++) {
-      var obj = allHasil[i];
-      var rowKelasNorm = normalizeTingkatKelasSoal(obj.Kelas || '').toLowerCase();
-      var rowMapelClean = (obj.Mata_Pelajaran || '').trim();
-      var rowMapelLower = rowMapelClean.toLowerCase();
-      var rowUjianId = (obj.ID_Ujian || '').trim();
-
-      if (kelasFilterNorm !== 'all' && rowKelasNorm !== kelasFilterNorm) {
-        continue;
-      }
-
-      if (rowMapelClean) {
-        if (!availableMapelMap[rowMapelLower]) {
-          availableMapelMap[rowMapelLower] = {
-            namaMapel: rowMapelClean,
-            jumlahHasil: 0,
-            guruPengampu: (obj.Guru_Pengampu || '').trim(),
-            nipGuru: (obj.NIP_Guru || '').trim()
-          };
-        }
-        availableMapelMap[rowMapelLower].jumlahHasil++;
-      }
-
-      if (mapelFilter && rowMapelLower !== mapelFilter) {
-        continue;
-      }
-      if (idUjianFilter && idUjianFilter.toUpperCase() !== 'ALL' && rowUjianId !== idUjianFilter) {
-        continue;
-      }
-      if (searchQ) {
-        var hit = (obj.Nama_Siswa || '').toLowerCase().indexOf(searchQ) !== -1 ||
-                  rowUjianId.toLowerCase().indexOf(searchQ) !== -1 ||
-                  (obj.ID_Hasil || '').toLowerCase().indexOf(searchQ) !== -1 ||
-                  rowMapelLower.indexOf(searchQ) !== -1 ||
-                  (obj.Nama_Ujian || '').toLowerCase().indexOf(searchQ) !== -1;
-        if (!hit) continue;
-      }
-      filtered.push(obj);
-    }
-
-    var availableMapel = [];
-    for (var key in availableMapelMap) {
-      if (availableMapelMap.hasOwnProperty(key)) {
-        availableMapel.push(availableMapelMap[key]);
-      }
-    }
-    availableMapel.sort(function (a, b) {
-      return String(a.namaMapel || '').localeCompare(String(b.namaMapel || ''));
-    });
-
-    if (isPaginated) {
-      var paged = paginateArrayResult(filtered, page, limit);
-      var neededMediaScopedKeys = {};
-      var neededMediaMapelKeys = {};
-      var neededMediaIdOnly = {};
-      var hasAnyNeededMedia = false;
-      for (var pi = 0; pi < paged.items.length; pi++) {
-        var hItem = paged.items[pi];
-        var hMapel = String(hItem.Mata_Pelajaran || '').trim();
-        var hKelas = String(hItem.Kelas || hItem.Tingkat_Kelas_Ujian || '').trim();
-        var detList = hItem.Detail_Esai;
-        if (detList && detList.length > 0) {
-          for (var di = 0; di < detList.length; di++) {
-            if (detList[di].hasGambar && detList[di].idSoal) {
-              var detId = String(detList[di].idSoal).trim().toUpperCase();
-              var effMapel = String(detList[di].mapel || hMapel).trim();
-              var effKelas = String(detList[di].kelas || hKelas).trim();
-              if (effMapel) {
-                neededMediaScopedKeys[buildScopedSoalLookupKeyServer(effMapel, effKelas, detId)] = true;
-                neededMediaMapelKeys[buildScopedSoalLookupKeyServer(effMapel, '', detId)] = true;
-              } else {
-                neededMediaIdOnly[detId] = true;
-              }
-              hasAnyNeededMedia = true;
-            }
-          }
-        }
-      }
-      var essayMediaMap = {};
-      if (hasAnyNeededMedia) {
-        var allSoalForMedia = getCachedAllSoal(ss);
-        for (var sm = 0; sm < allSoalForMedia.length; sm++) {
-          var smObj = allSoalForMedia[sm];
-          var smId = String(smObj.ID_Soal || '').trim().toUpperCase();
-          if (!smId || !smObj.Gambar_URL) continue;
-          var smScopedKey = buildScopedSoalLookupKeyServer(smObj.Mata_Pelajaran, smObj.Tingkat_Kelas, smId);
-          var smMapelKey = buildScopedSoalLookupKeyServer(smObj.Mata_Pelajaran, '', smId);
-          if (neededMediaScopedKeys[smScopedKey]) {
-            essayMediaMap[smScopedKey] = smObj.Gambar_URL;
-          }
-          if (neededMediaMapelKeys[smMapelKey] && !essayMediaMap[smMapelKey]) {
-            essayMediaMap[smMapelKey] = smObj.Gambar_URL;
-          }
-          if (neededMediaIdOnly[smId] && !essayMediaMap[smId]) {
-            essayMediaMap[smId] = smObj.Gambar_URL;
-          }
-        }
-      }
-      return JSON.stringify({
-        status: 'success',
-        data: paged.items,
-        pagination: paged.pagination,
-        availableMapel: availableMapel,
-        essayMediaMap: essayMediaMap
-      });
-    }
-
-    return JSON.stringify({
-      status: 'success',
-      data: filtered,
-      availableMapel: availableMapel
-    });
+    return JSON.stringify(querySemuaHasilUjianData(ss, reqObj));
   } catch (e) {
     return JSON.stringify({ status: 'error', message: e.toString() });
   }
@@ -3150,6 +3253,221 @@ function hapusHasilUjian(idHasil) {
     return JSON.stringify({ status: 'error', message: 'ID Hasil Ujian tidak ditemukan.' });
   } catch (e) {
     return JSON.stringify({ status: 'error', message: e.toString() });
+  }
+}
+
+function buildHasilDuplicatePriorityMeta(row, sheetRowIndex) {
+  var score = hitungNilaiProporsionalTerbatas(null, 0, row[4]);
+  var rawEsai = String(row[5] || '').trim();
+  var hasEssayContent = (rawEsai && rawEsai !== '{}' && rawEsai !== '-') ? 1 : 0;
+  return {
+    score: score,
+    hasEssayContent: hasEssayContent,
+    rowIndex: sheetRowIndex
+  };
+}
+
+function shouldPreferHasilDuplicateCandidate(candMeta, currentMeta) {
+  if (!currentMeta) return true;
+  if (candMeta.score !== currentMeta.score) {
+    return candMeta.score > currentMeta.score;
+  }
+  if (candMeta.hasEssayContent !== currentMeta.hasEssayContent) {
+    return candMeta.hasEssayContent > currentMeta.hasEssayContent;
+  }
+  return candMeta.rowIndex > currentMeta.rowIndex;
+}
+
+function hapusDuplikatHasilUjian(payloadStr) {
+  var req = {};
+  try {
+    req = payloadStr ? JSON.parse(payloadStr) : {};
+  } catch (parseErr) {
+    req = {};
+  }
+
+  var dryRun = !!req.dryRun;
+  var lock = dryRun ? null : LockService.getScriptLock();
+
+  try {
+    if (lock && !lock.tryLock(15000)) {
+      return JSON.stringify({
+        status: 'error',
+        message: 'Sistem sedang sibuk memproses pengumpulan ujian siswa. Silakan coba beberapa saat lagi.'
+      });
+    }
+
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var sheet = ss.getSheetByName('Hasil_Ujian');
+    if (!sheet || sheet.getLastRow() <= 1) {
+      return JSON.stringify({
+        status: 'success',
+        dryRun: dryRun,
+        duplicateRowCount: 0,
+        affectedGroupCount: 0,
+        deletedCount: 0,
+        sampleNames: [],
+        message: 'Belum ada data di sheet Hasil_Ujian.'
+      });
+    }
+
+    var kelasRaw = String(req.kelas || 'ALL').trim();
+    var kelasFilterNorm = (kelasRaw && kelasRaw.toUpperCase() !== 'ALL')
+      ? normalizeTingkatKelasSoal(kelasRaw).toLowerCase()
+      : 'all';
+    var mapelRaw = String(req.mapel || '').trim();
+    var mapelFilter = (mapelRaw.toLowerCase() === 'all') ? '' : mapelRaw.toLowerCase();
+    var searchQ = String(req.search || '').trim().toLowerCase();
+
+    var allUjian = getCachedAllUjian(ss);
+    var ujianMetaMap = {};
+    for (var u = 0; u < allUjian.length; u++) {
+      var uIdMeta = String(allUjian[u].ID_Ujian || '').trim();
+      if (uIdMeta) {
+        ujianMetaMap[uIdMeta] = {
+          mapel: String(allUjian[u].Mata_Pelajaran || '').trim(),
+          namaUjian: String(allUjian[u].Nama_Ujian || '').trim()
+        };
+      }
+    }
+
+    var data = readSheetDataFast(sheet, 8);
+    var headerLen = data[0] ? data[0].length : 8;
+    var groupMap = {};
+    var groupKeysOrder = [];
+
+    for (var i = 1; i < data.length; i++) {
+      var row = data[i];
+      if (!row[0] && !row[1] && !row[2]) continue;
+
+      var rowIdHasil = String(row[0] || '').trim();
+      var rowUjianId = String(row[1] || '').trim();
+      var rowNamaRaw = String(row[2] || '').trim();
+      var rowKelasRaw = String(row[3] || '').trim();
+
+      // Jangan pernah mengelompokkan baris cacat yang tidak punya ID Ujian atau Nama Siswa
+      if (!rowUjianId || !rowNamaRaw) continue;
+
+      var rowKelasNorm = normalizeTingkatKelasSoal(rowKelasRaw).toLowerCase();
+      var uMeta = ujianMetaMap[rowUjianId] || null;
+      var rowMapelLower = uMeta ? uMeta.mapel.toLowerCase() : '';
+      var rowNamaUjianLower = uMeta ? uMeta.namaUjian.toLowerCase() : '';
+
+      if (kelasFilterNorm !== 'all' && rowKelasNorm !== kelasFilterNorm) continue;
+      if (mapelFilter && rowMapelLower !== mapelFilter) continue;
+      if (searchQ) {
+        var isHit = rowNamaRaw.toLowerCase().indexOf(searchQ) !== -1 ||
+                    rowUjianId.toLowerCase().indexOf(searchQ) !== -1 ||
+                    rowIdHasil.toLowerCase().indexOf(searchQ) !== -1 ||
+                    rowMapelLower.indexOf(searchQ) !== -1 ||
+                    rowNamaUjianLower.indexOf(searchQ) !== -1;
+        if (!isHit) continue;
+      }
+
+      var namaKeyNorm = rowNamaRaw.replace(/\s+/g, ' ').toLowerCase();
+      var dupKey = rowUjianId.toUpperCase() + '||' + namaKeyNorm + '||' + rowKelasNorm;
+      var candMeta = buildHasilDuplicatePriorityMeta(row, i);
+
+      if (!groupMap[dupKey]) {
+        groupMap[dupKey] = {
+          nama: rowNamaRaw,
+          ujianId: rowUjianId,
+          kelas: rowKelasRaw,
+          winnerIdx: i,
+          winnerMeta: candMeta,
+          indices: [i]
+        };
+        groupKeysOrder.push(dupKey);
+      } else {
+        groupMap[dupKey].indices.push(i);
+        if (shouldPreferHasilDuplicateCandidate(candMeta, groupMap[dupKey].winnerMeta)) {
+          groupMap[dupKey].winnerIdx = i;
+          groupMap[dupKey].winnerMeta = candMeta;
+        }
+      }
+    }
+
+    var deleteIndexMap = {};
+    var affectedGroupCount = 0;
+    var duplicateRowCount = 0;
+    var sampleNames = [];
+
+    for (var g = 0; g < groupKeysOrder.length; g++) {
+      var grp = groupMap[groupKeysOrder[g]];
+      if (!grp || grp.indices.length <= 1) continue;
+
+      affectedGroupCount++;
+      for (var k = 0; k < grp.indices.length; k++) {
+        var idxItem = grp.indices[k];
+        if (idxItem !== grp.winnerIdx) {
+          deleteIndexMap[idxItem] = true;
+          duplicateRowCount++;
+        }
+      }
+      if (sampleNames.length < 5) {
+        sampleNames.push(grp.nama + ' (' + grp.ujianId + ': ' + grp.indices.length + ' data -> sisakan 1)');
+      }
+    }
+
+    if (dryRun || duplicateRowCount === 0) {
+      return JSON.stringify({
+        status: 'success',
+        dryRun: dryRun,
+        duplicateRowCount: duplicateRowCount,
+        affectedGroupCount: affectedGroupCount,
+        deletedCount: 0,
+        sampleNames: sampleNames,
+        message: duplicateRowCount === 0
+          ? 'Tidak ditemukan data hasil ujian yang ganda.'
+          : 'Ditemukan ' + duplicateRowCount + ' baris data ganda pada ' + affectedGroupCount + ' pasangan siswa & ujian.'
+      });
+    }
+
+    var keptRows = [];
+    for (var r = 1; r < data.length; r++) {
+      var srcRow = data[r];
+      if (!srcRow[0] && !srcRow[1] && !srcRow[2]) continue;
+      if (deleteIndexMap[r]) continue;
+
+      var normalizedRow = [];
+      for (var c = 0; c < headerLen; c++) {
+        normalizedRow.push(srcRow[c] !== undefined && srcRow[c] !== null ? String(srcRow[c]) : '');
+      }
+      keptRows.push(normalizedRow);
+    }
+
+    // Penjagaan keras: pastikan tidak pernah mengosongkan data yang seharusnya disisakan
+    if (keptRows.length === 0) {
+      return JSON.stringify({
+        status: 'error',
+        message: 'Pembatalan pengaman: hasil pemfilteran menyisakan 0 baris.'
+      });
+    }
+
+    var oldDataRowCount = data.length - 1;
+    writePlainTextRowsFormatted(sheet, 2, keptRows, headerLen);
+    var trailingRows = oldDataRowCount - keptRows.length;
+    if (trailingRows > 0) {
+      sheet.deleteRows(keptRows.length + 2, trailingRows);
+    }
+
+    SpreadsheetApp.flush();
+    clearResultCache();
+
+    return JSON.stringify({
+      status: 'success',
+      dryRun: false,
+      deletedCount: duplicateRowCount,
+      affectedGroupCount: affectedGroupCount,
+      remainingCount: keptRows.length,
+      message: 'Berhasil menghapus ' + duplicateRowCount + ' data hasil ujian yang ganda (' + affectedGroupCount + ' siswa/ujian dirapikan, masing-masing tetap disisakan 1 data).'
+    });
+  } catch (e) {
+    return JSON.stringify({ status: 'error', message: e.toString() });
+  } finally {
+    if (lock) {
+      try { lock.releaseLock(); } catch (err) {}
+    }
   }
 }
 

@@ -53,6 +53,9 @@
             stopAdminScheduleTicker();
         }
         if (menuId === 'results') loadAdminHasil(false);
+        else if (menuId !== 'settings' && typeof warmupAdminHasilDefaultCache === 'function') {
+            warmupAdminHasilDefaultCache(false);
+        }
         if (menuId === 'settings') loadAdminSettingsForm();
         if (typeof resetViewportScrollTop === 'function') {
             resetViewportScrollTop();
@@ -102,12 +105,18 @@
             appState.initialAdminSummary = null;
             setClientCache('adminSummary|main', bundled);
             renderAdminOverviewStats(bundled);
+            if (!silent && typeof warmupAdminHasilDefaultCache === 'function') {
+                warmupAdminHasilDefaultCache(false);
+            }
             return;
         }
 
         let cacheEntry = !forceRefresh ? getClientCacheEntry('adminSummary|main', 60000, 900000) : null;
         if (cacheEntry) {
             renderAdminOverviewStats(cacheEntry.data);
+            if (!silent && typeof warmupAdminHasilDefaultCache === 'function') {
+                warmupAdminHasilDefaultCache(false);
+            }
             if (!cacheEntry.isStale) return;
         }
 
@@ -116,6 +125,9 @@
             if (res.status === 'success' && res.data) {
                 setClientCache('adminSummary|main', res.data);
                 renderAdminOverviewStats(res.data);
+                if (!silent && typeof warmupAdminHasilDefaultCache === 'function') {
+                    warmupAdminHasilDefaultCache(false);
+                }
             }
         }).getAdminDashboardSummary();
     }
@@ -1871,8 +1883,16 @@
         loadAdminHasil(false);
     }
 
-    function loadAdminHasil(forceRefresh = false, silent = false) {
-        if (typeof appState === 'undefined' || typeof api === 'undefined') return;
+    function buildAdminHasilRequestPayload(useDefault = false) {
+        if (useDefault) {
+            return {
+                kelas: 'ALL',
+                mapel: '',
+                search: '',
+                page: 1,
+                limit: 15
+            };
+        }
         let kelasFilterEl = document.getElementById('adminHasilKelasFilter');
         let mapelFilterEl = document.getElementById('adminHasilMapelFilter');
         let searchInpEl = document.getElementById('adminHasilSearchInput');
@@ -1880,55 +1900,126 @@
         let mapelFilter = mapelFilterEl ? (mapelFilterEl.value || 'ALL') : 'ALL';
         let searchQ = searchInpEl ? searchInpEl.value.trim() : '';
 
-        let reqObj = {
+        return {
             kelas: kelasFilter,
             mapel: mapelFilter === 'ALL' ? '' : mapelFilter,
             search: searchQ,
             page: appState.adminHasilPage,
             limit: appState.adminHasilLimit
         };
-        let cacheKey = 'adminHasil|' + JSON.stringify(reqObj);
+    }
 
-        let cacheEntry = !forceRefresh ? getClientCacheEntry(cacheKey, 60000, 900000) : null;
+    function buildAdminHasilCachePayload(resObj) {
+        return {
+            schemaVer: 2,
+            data: (resObj && Array.isArray(resObj.data)) ? resObj.data : [],
+            pagination: (resObj && resObj.pagination) ? resObj.pagination : null,
+            availableMapel: (resObj && Array.isArray(resObj.availableMapel)) ? resObj.availableMapel : [],
+            essayMediaMap: (resObj && resObj.essayMediaMap && typeof resObj.essayMediaMap === 'object') ? resObj.essayMediaMap : {}
+        };
+    }
+
+    function applyAdminHasilPayloadToState(payloadData, renderToDom = true) {
+        if (typeof appState === 'undefined' || !payloadData) return;
+        if (payloadData.essayMediaMap && typeof payloadData.essayMediaMap === 'object') {
+            appState.essayMediaMap = Object.assign(appState.essayMediaMap || {}, payloadData.essayMediaMap);
+        }
+        if (!renderToDom) return;
+        appState.adminHasilList = Array.isArray(payloadData.data) ? payloadData.data : [];
+        appState.adminHasilPagination = payloadData.pagination || null;
+        if (Array.isArray(payloadData.availableMapel)) {
+            appState.adminHasilAvailableMapel = payloadData.availableMapel;
+            updateAdminHasilMapelDropdown();
+        }
+        renderAdminHasilRows();
+    }
+
+    function hydrateBundledAdminHasil(bundledRes) {
+        if (typeof appState === 'undefined' || !bundledRes || bundledRes.status !== 'success') return false;
+        let defaultReq = buildAdminHasilRequestPayload(true);
+        let defaultCacheKey = 'adminHasil|' + JSON.stringify(defaultReq);
+        let payloadData = buildAdminHasilCachePayload(bundledRes);
+        setClientCache(defaultCacheKey, payloadData);
+        let activeUiKey = 'adminHasil|' + JSON.stringify(buildAdminHasilRequestPayload(false));
+        let shouldRender = (appState.adminActiveMenu === 'results') && (activeUiKey === defaultCacheKey);
+        applyAdminHasilPayloadToState(payloadData, shouldRender);
+        appState.initialAdminHasil = null;
+        return true;
+    }
+
+    function warmupAdminHasilDefaultCache(force = false) {
+        if (typeof appState === 'undefined' || typeof api === 'undefined') return;
+        if (!appState.currentUser || appState.currentUser.role !== 'admin') return;
+
+        if (!force && appState.initialAdminHasil) {
+            hydrateBundledAdminHasil(appState.initialAdminHasil);
+            return;
+        }
+
+        let defaultReq = buildAdminHasilRequestPayload(true);
+        let defaultCacheKey = 'adminHasil|' + JSON.stringify(defaultReq);
+        if (!force) {
+            let cacheEntry = getClientCacheEntry(defaultCacheKey, 60000, 3600000);
+            if (cacheEntry && !cacheEntry.isStale) return;
+        }
+
+        loadAdminHasil(force, true, true);
+    }
+
+    function loadAdminHasil(forceRefresh = false, silent = false, useDefaultParams = false) {
+        if (typeof appState === 'undefined' || typeof api === 'undefined') return;
+        if (!forceRefresh && appState.initialAdminHasil) {
+            hydrateBundledAdminHasil(appState.initialAdminHasil);
+        }
+
+        let reqObj = buildAdminHasilRequestPayload(useDefaultParams);
+        let cacheKey = 'adminHasil|' + JSON.stringify(reqObj);
+        let activeUiKey = 'adminHasil|' + JSON.stringify(buildAdminHasilRequestPayload(false));
+        let isMatchingActiveView = (appState.adminActiveMenu === 'results') && (activeUiKey === cacheKey);
+
+        let cacheEntry = !forceRefresh ? getClientCacheEntry(cacheKey, 60000, 3600000) : null;
         if (cacheEntry) {
-            appState.adminHasilList = cacheEntry.data.data || [];
-            appState.adminHasilPagination = cacheEntry.data.pagination || null;
-            if (cacheEntry.data.essayMediaMap && typeof cacheEntry.data.essayMediaMap === 'object') {
-                appState.essayMediaMap = Object.assign(appState.essayMediaMap || {}, cacheEntry.data.essayMediaMap);
-            }
-            if (Array.isArray(cacheEntry.data.availableMapel)) {
-                appState.adminHasilAvailableMapel = cacheEntry.data.availableMapel;
-                updateAdminHasilMapelDropdown();
-            }
-            renderAdminHasilRows();
-            let needsDetailEsaiRefresh = appState.adminHasilList.some(function (h) {
+            applyAdminHasilPayloadToState(cacheEntry.data, isMatchingActiveView);
+            let cachedRows = Array.isArray(cacheEntry.data && cacheEntry.data.data) ? cacheEntry.data.data : [];
+            let needsDetailEsaiRefresh = (cacheEntry.data.schemaVer !== 2) && cachedRows.some(function (h) {
                 let rawE = String(h.Jawaban_Esai || '').trim();
                 return rawE.charAt(0) === '{' && (!Array.isArray(h.Detail_Esai) || (h.Detail_Esai.length > 0 && !h.Detail_Esai[0].mapel));
             });
             if (!cacheEntry.isStale && !needsDetailEsaiRefresh) return;
-        } else if (!silent) {
+        } else if (!silent && isMatchingActiveView) {
             let tbody = document.getElementById('adminHasilTableBody');
             renderTableSkeletonIfEmptyOrSwitching(tbody, 8, 5, silent, forceRefresh);
         }
 
+        if (!forceRefresh && appState.adminHasilInFlightKey === cacheKey) {
+            return;
+        }
+        appState.adminHasilInFlightKey = cacheKey;
+
         api.withSuccessHandler(function (response) {
-            let res = JSON.parse(response);
-            if (res.status === 'success') {
-                let payloadData = {
-                    data: res.data || [],
-                    pagination: res.pagination,
-                    availableMapel: res.availableMapel || [],
-                    essayMediaMap: res.essayMediaMap || {}
-                };
-                setClientCache(cacheKey, payloadData);
-                if (res.essayMediaMap && typeof res.essayMediaMap === 'object') {
-                    appState.essayMediaMap = Object.assign(appState.essayMediaMap || {}, res.essayMediaMap);
+            if (appState.adminHasilInFlightKey === cacheKey) {
+                appState.adminHasilInFlightKey = '';
+            }
+            try {
+                let res = JSON.parse(response);
+                if (res.status === 'success') {
+                    let payloadData = buildAdminHasilCachePayload(res);
+                    setClientCache(cacheKey, payloadData);
+                    let latestUiKey = 'adminHasil|' + JSON.stringify(buildAdminHasilRequestPayload(false));
+                    let shouldRender = (appState.adminActiveMenu === 'results') && (latestUiKey === cacheKey);
+                    applyAdminHasilPayloadToState(payloadData, shouldRender);
                 }
-                appState.adminHasilList = payloadData.data;
-                appState.adminHasilPagination = payloadData.pagination;
-                appState.adminHasilAvailableMapel = payloadData.availableMapel;
-                updateAdminHasilMapelDropdown();
-                renderAdminHasilRows();
+            } catch (e) { }
+        }).withFailureHandler(function () {
+            if (appState.adminHasilInFlightKey === cacheKey) {
+                appState.adminHasilInFlightKey = '';
+            }
+            let latestUiKey = 'adminHasil|' + JSON.stringify(buildAdminHasilRequestPayload(false));
+            if (!silent && appState.adminActiveMenu === 'results' && latestUiKey === cacheKey) {
+                let tbody = document.getElementById('adminHasilTableBody');
+                if (tbody && tbody.querySelector('.animate-pulse')) {
+                    tbody.innerHTML = '<tr><td colspan="8" class="px-6 py-8 text-center text-rose-500 text-xs font-semibold">Gagal memuat data hasil ujian. Klik Muat Ulang Data untuk mencoba lagi.</td></tr>';
+                }
             }
         }).getSemuaHasilUjian(JSON.stringify(reqObj));
     }
@@ -2215,6 +2306,104 @@
             }).hapusHasilUjian(idHasil);
         };
         document.getElementById('modalConfirmAdmin').classList.remove('hide');
+    }
+
+    function setBtnHapusDuplikatLoadingState(isLoading, labelHtml) {
+        let btn = document.getElementById('btnHapusDuplikatHasilAdmin');
+        if (!btn) return;
+        if (!btn.dataset.origHtml) {
+            btn.dataset.origHtml = btn.innerHTML;
+        }
+        if (isLoading) {
+            btn.disabled = true;
+            btn.innerHTML = labelHtml || '<i class="fas fa-spinner fa-spin mr-1.5"></i>Memproses...';
+        } else {
+            btn.disabled = false;
+            btn.innerHTML = btn.dataset.origHtml;
+        }
+    }
+
+    function eksekusiHapusDuplikatHasilAdmin(scopePayload) {
+        if (typeof appState === 'undefined' || typeof api === 'undefined') return;
+        setBtnHapusDuplikatLoadingState(true, '<i class="fas fa-spinner fa-spin mr-1.5"></i>Menghapus Ganda...');
+        let reqData = Object.assign({}, scopePayload || {}, { dryRun: false });
+
+        api.withSuccessHandler(function (response) {
+            setBtnHapusDuplikatLoadingState(false);
+            try {
+                let res = JSON.parse(response);
+                if (res && res.status === 'success') {
+                    appState.initialAdminHasil = null;
+                    appState.adminHasilInFlightKey = '';
+                    invalidateClientCache('adminHasil|');
+                    invalidateClientCache('guruNilai|');
+                    invalidateClientCache('adminSummary|');
+                    appState.adminHasilPage = 1;
+                    loadAdminHasil(true);
+                    if (reqData.kelas !== 'ALL' || reqData.mapel || reqData.search) {
+                        warmupAdminHasilDefaultCache(true);
+                    }
+                    showAlert('Data Ganda Dibersihkan', res.message, false);
+                } else {
+                    showAlert('Gagal Membersihkan', (res && res.message) ? res.message : 'Gagal menghapus data ganda.', true);
+                }
+            } catch (e) {
+                showAlert('Error Sistem', 'Respon server tidak valid saat membersihkan data ganda.', true);
+            }
+        }).withFailureHandler(function (err) {
+            setBtnHapusDuplikatLoadingState(false);
+            showAlert('Error Sistem', (err && err.message) ? err.message : String(err), true);
+        }).hapusDuplikatHasilUjian(JSON.stringify(reqData));
+    }
+
+    function konfirmasiHapusDuplikatHasilAdmin() {
+        if (typeof appState === 'undefined' || typeof api === 'undefined') return;
+        let baseReq = buildAdminHasilRequestPayload(false);
+        let scopePayload = {
+            kelas: baseReq.kelas || 'ALL',
+            mapel: baseReq.mapel || '',
+            search: baseReq.search || ''
+        };
+
+        setBtnHapusDuplikatLoadingState(true, '<i class="fas fa-spinner fa-spin mr-1.5"></i>Memeriksa Ganda...');
+        api.withSuccessHandler(function (response) {
+            setBtnHapusDuplikatLoadingState(false);
+            try {
+                let res = JSON.parse(response);
+                if (!res || res.status !== 'success') {
+                    return showAlert('Gagal Memeriksa', (res && res.message) ? res.message : 'Gagal memeriksa data ganda.', true);
+                }
+                if (!res.duplicateRowCount || res.duplicateRowCount <= 0) {
+                    return showAlert('Data Sudah Bersih', 'Tidak ditemukan data hasil ujian yang ganda pada filter saat ini.', false);
+                }
+
+                let scopeParts = [];
+                if (scopePayload.kelas && scopePayload.kelas !== 'ALL') scopeParts.push(scopePayload.kelas);
+                if (scopePayload.mapel) scopeParts.push(scopePayload.mapel);
+                if (scopePayload.search) scopeParts.push('Cari: "' + scopePayload.search + '"');
+                let scopeText = scopeParts.length > 0 ? scopeParts.join(' • ') : 'Semua Kelas • Semua Mata Pelajaran';
+
+                let msgLines = [
+                    'Ditemukan ' + res.duplicateRowCount + ' baris data ganda dari ' + res.affectedGroupCount + ' pasangan siswa & ujian (' + scopeText + ').',
+                    'Sistem akan menghapus ' + res.duplicateRowCount + ' salinan ganda tersebut dan TETAP MENYISAKAN 1 data (prioritas nilai tertinggi / terbaru) untuk setiap siswa.'
+                ];
+                if (Array.isArray(res.sampleNames) && res.sampleNames.length > 0) {
+                    msgLines.push('Contoh:\n• ' + res.sampleNames.join('\n• '));
+                }
+
+                document.getElementById('confirmAdminTitle').innerText = 'Hapus Data Hasil Ujian Ganda?';
+                document.getElementById('confirmAdminMessage').innerText = msgLines.join('\n\n');
+                appState.adminConfirmCallback = function () {
+                    eksekusiHapusDuplikatHasilAdmin(scopePayload);
+                };
+                document.getElementById('modalConfirmAdmin').classList.remove('hide');
+            } catch (e) {
+                showAlert('Error Sistem', 'Gagal memproses hasil pemeriksaan data ganda.', true);
+            }
+        }).withFailureHandler(function (err) {
+            setBtnHapusDuplikatLoadingState(false);
+            showAlert('Error Sistem', (err && err.message) ? err.message : String(err), true);
+        }).hapusDuplikatHasilUjian(JSON.stringify(Object.assign({}, scopePayload, { dryRun: true })));
     }
 
     function exportHasilUjianCSV() {

@@ -1061,6 +1061,10 @@
                                 class="border border-slate-200 rounded-xl px-3.5 py-2 text-xs outline-none focus:border-[#3B9A9C]">
                         </div>
                         <div class="flex flex-wrap items-center gap-2">
+                            <button type="button" id="btnHapusDuplikatHasilAdmin" onclick="konfirmasiHapusDuplikatHasilAdmin()"
+                                class="bg-rose-50 hover:bg-rose-600 text-rose-600 hover:text-white border border-rose-200 px-3.5 py-2 rounded-xl text-xs font-bold transition-colors">
+                                <i class="fas fa-clone mr-1.5"></i> Hapus Data Ganda
+                            </button>
                             <button type="button" id="btnCetakPdfHasilAdmin" onclick="cetakPdfHasilAdmin()"
                                 class="bg-[#3B9A9C] hover:bg-[#2E7D7F] text-white px-4 py-2 rounded-xl text-xs font-bold shadow-sm transition-colors">
                                 <i class="fas fa-file-pdf mr-1.5"></i> Cetak PDF
@@ -1960,11 +1964,10 @@
             </div>
         </header>
 
-        <main id="examScrollContainer" class="exam-scroll-body w-full">
-            <div class="max-w-4xl w-full mx-auto p-4 sm:p-6 pb-8 min-h-full flex flex-col">
+        <main id="examScrollContainer" class="exam-scroll-body w-full flex-1">
+            <div class="max-w-4xl w-full mx-auto p-4 sm:p-6 pb-6 min-h-full flex flex-col">
                 <div
-                    class="flex-1 bg-white rounded-3xl p-6 sm:p-8 border border-slate-100 study-card-shadow flex flex-col justify-between">
-                <div>
+                    class="flex-1 bg-white rounded-3xl p-6 sm:p-8 border border-slate-100 study-card-shadow">
                     <div class="flex items-center justify-between pb-4 mb-5 border-b border-slate-100">
                         <div class="flex items-center space-x-2.5">
                             <span class="bg-[#3B9A9C] text-white font-extrabold text-sm px-3.5 py-1 rounded-xl">Soal No.
@@ -2000,20 +2003,22 @@
                             class="w-full border border-slate-200 rounded-2xl p-4 text-sm text-slate-700 focus:ring-2 focus:ring-[#3B9A9C]/30 focus:border-[#3B9A9C] outline-none"></textarea>
                     </div>
                 </div>
-
-                <div class="flex items-center justify-between pt-6 mt-8 border-t border-slate-100">
-                    <button type="button" id="btnPrev" onclick="navigasiSoal(-1)"
-                        class="px-5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-bold text-sm transition-colors">
-                        <i class="fas fa-chevron-left mr-2"></i>Sebelumnya
-                    </button>
-                    <button type="button" id="btnNext" onclick="navigasiSoal(1)"
-                        class="px-5 py-2.5 bg-[#3B9A9C] hover:bg-[#2E7D7F] text-white rounded-xl font-bold text-sm transition-colors shadow-sm">
-                        Selanjutnya <i class="fas fa-chevron-right ml-2"></i>
-                    </button>
-                </div>
-            </div>
             </div>
         </main>
+
+        <footer id="examNavFooter"
+            class="bg-white/95 backdrop-blur-sm border-t border-slate-200/90 px-4 sm:px-6 py-2.5 sm:py-3 sticky bottom-0 z-30 shrink-0 shadow-[0_-4px_12px_rgba(15,23,42,0.06)]">
+            <div class="max-w-4xl mx-auto flex items-center justify-between gap-3">
+                <button type="button" id="btnPrev" onclick="navigasiSoal(-1)"
+                    class="px-5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-bold text-sm transition-colors">
+                    <i class="fas fa-chevron-left mr-2"></i>Sebelumnya
+                </button>
+                <button type="button" id="btnNext" onclick="navigasiSoal(1)"
+                    class="px-5 py-2.5 bg-[#3B9A9C] hover:bg-[#2E7D7F] text-white rounded-xl font-bold text-sm transition-colors shadow-sm">
+                    Selanjutnya <i class="fas fa-chevron-right ml-2"></i>
+                </button>
+            </div>
+        </footer>
     </div>
 
     <!-- Lightbox Daftar Nomor Soal Ujian Siswa -->

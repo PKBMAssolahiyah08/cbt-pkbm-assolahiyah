@@ -470,9 +470,10 @@
 
         let cacheEntry = !forceRefresh ? getClientCacheEntry(cacheKey, 60000, 900000) : null;
         if (cacheEntry) {
+            let cachedSiswa = cacheEntry.data.data || [];
             appState.guruKelasSiswaPagination = cacheEntry.data.pagination || null;
-            renderGuruKelasSiswaList(cacheEntry.data.data || []);
-            if (!cacheEntry.isStale) return;
+            renderGuruKelasSiswaList(cachedSiswa);
+            if (!cacheEntry.isStale && !hasMissingGuruSiswaPassword(cachedSiswa)) return;
         } else if (container && !silent && (!forceRefresh || container.children.length === 0)) {
             container.innerHTML = '<div class="py-8 text-center text-xs text-slate-400"><i class="fas fa-spinner fa-spin mr-1.5 text-[#3B9A9C]"></i>Memuat data siswa ' + escapeHtml(kelasName) + '...</div>';
         }
@@ -486,6 +487,25 @@
                 renderGuruKelasSiswaList(payloadData.data);
             }
         }).getSiswaByKelas(JSON.stringify(reqObj));
+    }
+
+    function hasMissingGuruSiswaPassword(siswaList) {
+        return Array.isArray(siswaList) && siswaList.some(function (s) {
+            return s && s.Kata_Sandi === undefined;
+        });
+    }
+
+    function buildGuruSiswaCredentialsHtml(s) {
+        let nisnVal = s.NISN || s.Identitas_Login || '-';
+        let userVal = s.Username || '-';
+        let passVal = (s.Kata_Sandi !== undefined && s.Kata_Sandi !== null && String(s.Kata_Sandi).trim() !== '')
+            ? String(s.Kata_Sandi).trim()
+            : '-';
+        return '<p class="text-[11px] text-slate-400 font-mono truncate">NISN: ' + escapeHtml(nisnVal) + '</p>' +
+            '<div class="flex flex-wrap items-center gap-1.5 mt-1">' +
+            '<span class="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-mono text-[11px] font-semibold break-all">Username: ' + escapeHtml(userVal) + '</span>' +
+            '<span class="inline-flex items-center px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200/80 font-mono text-[11px] font-semibold break-all">Password: ' + escapeHtml(passVal) + '</span>' +
+            '</div>';
     }
 
     function renderGuruKelasSiswaList(siswaList) {
@@ -517,12 +537,12 @@
         let html = '';
         list.forEach(function (s, idx) {
             let nomorUrut = offsetStart + idx + 1;
-            html += '<div class="py-3.5 flex items-center justify-between gap-3">';
-            html += '<div class="flex items-center space-x-3 min-w-0">';
+            html += '<div class="py-3.5 flex items-start sm:items-center justify-between gap-3">';
+            html += '<div class="flex items-start sm:items-center space-x-3 min-w-0">';
             html += '<div class="w-9 h-9 rounded-full bg-[#EBF6F6] text-[#3B9A9C] font-extrabold text-xs flex items-center justify-center shrink-0">' + nomorUrut + '</div>';
             html += '<div class="min-w-0">';
             html += '<p class="text-sm font-bold text-slate-800 truncate">' + escapeHtml(s.Nama_Lengkap) + '</p>';
-            html += '<p class="text-[11px] text-slate-400 font-mono truncate">NISN: ' + escapeHtml(s.NISN || s.Identitas_Login || '-') + ' • Username: ' + escapeHtml(s.Username || '-') + '</p>';
+            html += buildGuruSiswaCredentialsHtml(s);
             html += '</div></div>';
             html += '<span class="bg-[#EBF6F6] text-[#3B9A9C] px-2.5 py-1 rounded-full text-[11px] font-bold shrink-0">' + escapeHtml(s.Kelas || kelasName) + '</span>';
             html += '</div>';
@@ -2162,9 +2182,10 @@
 
         let cacheEntry = !forceRefresh ? getClientCacheEntry(cacheKey, 60000, 900000) : null;
         if (cacheEntry) {
+            let cachedWsSiswa = cacheEntry.data.data || [];
             appState.guruWsSiswaPagination = cacheEntry.data.pagination || null;
-            renderGuruWorkspaceSiswaList(cacheEntry.data.data || []);
-            if (!cacheEntry.isStale) return;
+            renderGuruWorkspaceSiswaList(cachedWsSiswa);
+            if (!cacheEntry.isStale && !hasMissingGuruSiswaPassword(cachedWsSiswa)) return;
         }
 
         api.withSuccessHandler(function (response) {
@@ -2192,13 +2213,15 @@
             container.innerHTML = '<p class="text-xs text-slate-400 text-center py-6">Belum ada siswa terdaftar di ' + escapeHtml(appState.guruSelectedMapelObj.Tingkat_Kelas) + '.</p>';
             return;
         }
+        let offsetStart = appState.guruWsSiswaPagination ? appState.guruWsSiswaPagination.offset : 0;
         let html = '';
         list.forEach(function (s, idx) {
-            html += '<div class="py-3 flex items-center justify-between">';
-            html += '<div class="flex items-center space-x-3">';
-            html += '<div class="w-9 h-9 rounded-full bg-[#EBF6F6] text-[#3B9A9C] font-extrabold text-xs flex items-center justify-center">' + (idx + 1) + '</div>';
-            html += '<div><p class="text-sm font-bold text-slate-800">' + escapeHtml(s.Nama_Lengkap) + '</p><p class="text-[11px] text-slate-400 font-mono">NISN: ' + escapeHtml(s.NISN || s.Identitas_Login || '-') + ' • Username: ' + escapeHtml(s.Username || '-') + '</p></div>';
-            html += '</div><span class="text-xs font-bold text-[#3B9A9C] bg-[#EBF6F6] px-2.5 py-0.5 rounded-full">' + escapeHtml(s.Kelas) + '</span></div>';
+            let nomorUrut = offsetStart + idx + 1;
+            html += '<div class="py-3 flex items-start sm:items-center justify-between gap-3">';
+            html += '<div class="flex items-start sm:items-center space-x-3 min-w-0">';
+            html += '<div class="w-9 h-9 rounded-full bg-[#EBF6F6] text-[#3B9A9C] font-extrabold text-xs flex items-center justify-center shrink-0">' + nomorUrut + '</div>';
+            html += '<div class="min-w-0"><p class="text-sm font-bold text-slate-800 truncate">' + escapeHtml(s.Nama_Lengkap) + '</p>' + buildGuruSiswaCredentialsHtml(s) + '</div>';
+            html += '</div><span class="text-xs font-bold text-[#3B9A9C] bg-[#EBF6F6] px-2.5 py-0.5 rounded-full shrink-0">' + escapeHtml(s.Kelas) + '</span></div>';
         });
         container.innerHTML = html;
     }

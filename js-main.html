@@ -87,6 +87,7 @@
         prefetchTimestamps: {},
         debounceTimers: {},
         initialAdminSummary: null,
+        initialAdminHasil: null,
         initialGuruData: null,
         initialUjianAktif: null,
         initialMapelKelas: null,
@@ -128,6 +129,7 @@
         adminHasilPage: 1,
         adminHasilLimit: 15,
         adminHasilPagination: null,
+        adminHasilInFlightKey: '',
         adminConfirmCallback: null,
         adminQuickEditExamId: '',
         adminScheduleTickerInterval: null,
@@ -1163,8 +1165,21 @@
         appState.clientCache[key] = entry;
         try {
             let serialized = JSON.stringify(entry);
-            if (serialized.length <= 200000) {
-                window.localStorage.setItem(PERSISTENT_CACHE_PREFIX + key, serialized);
+            if (serialized.length <= 250000) {
+                try {
+                    window.localStorage.setItem(PERSISTENT_CACHE_PREFIX + key, serialized);
+                } catch (quotaErr) {
+                    // Bersihkan cache lama berawalan PERSISTENT_CACHE_PREFIX bila kuota penuh lalu coba simpan sekali lagi
+                    let oldKeys = [];
+                    for (let i = 0; i < window.localStorage.length; i++) {
+                        let k = window.localStorage.key(i) || '';
+                        if (k.indexOf(PERSISTENT_CACHE_PREFIX) === 0 && k !== (PERSISTENT_CACHE_PREFIX + key)) {
+                            oldKeys.push(k);
+                        }
+                    }
+                    oldKeys.forEach(function (ok) { window.localStorage.removeItem(ok); });
+                    window.localStorage.setItem(PERSISTENT_CACHE_PREFIX + key, serialized);
+                }
             }
         } catch (e) { }
     }
@@ -1330,6 +1345,9 @@
                     appState.allExistingUjianForCheck = [];
                     if (appState.currentUser.role === 'admin' && typeof forceRefreshAdminActiveView === 'function' && !appState.adminQuickEditExamId) {
                         forceRefreshAdminActiveView(true);
+                        if (appState.adminActiveMenu !== 'results' && typeof warmupAdminHasilDefaultCache === 'function') {
+                            warmupAdminHasilDefaultCache(true);
+                        }
                     } else if (appState.currentUser.role === 'guru') {
                         if (typeof forceRefreshGuruActiveView === 'function') {
                             forceRefreshGuruActiveView(true);
@@ -2624,6 +2642,12 @@
 
         if (res.initialAdminSummary) appState.initialAdminSummary = res.initialAdminSummary;
         if (res.initialMasterMapel) appState.initialMasterMapel = res.initialMasterMapel;
+        if (res.initialAdminHasil && res.initialAdminHasil.status === 'success') {
+            appState.initialAdminHasil = res.initialAdminHasil;
+            if (typeof hydrateBundledAdminHasil === 'function') {
+                hydrateBundledAdminHasil(res.initialAdminHasil);
+            }
+        }
         if (res.initialGuruData) appState.initialGuruData = res.initialGuruData;
         if (res.initialUjianAktif) appState.initialUjianAktif = res.initialUjianAktif;
         if (res.initialMapelKelas) appState.initialMapelKelas = res.initialMapelKelas;
@@ -2652,6 +2676,9 @@
         appState.activeExamData = null;
         appState.isExamActive = false;
         appState.isSubmittingExam = false;
+        appState.initialAdminSummary = null;
+        appState.initialAdminHasil = null;
+        appState.adminHasilInFlightKey = '';
         notifyAndroidBridgeExamLock(false);
         if (typeof cleanupExamPreviewStateAndUI === 'function') cleanupExamPreviewStateAndUI();
         appState.lastRealtimeVersions = null;
