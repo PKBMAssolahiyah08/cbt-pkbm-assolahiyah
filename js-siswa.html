@@ -869,24 +869,36 @@
             let viewUjianEl = document.getElementById('view-ujian');
             if (!viewUjianEl) return;
 
+            let layoutH = window.innerHeight || (document.documentElement ? document.documentElement.clientHeight : 0);
             let vv = window.visualViewport;
-            let targetTop = '0px';
-            let targetHeight = '';
+            let vvTop = (vv && vv.offsetTop > 0) ? Math.round(vv.offsetTop) : 0;
+            let vvH = (vv && vv.height > 0) ? Math.round(vv.height) : 0;
+            let isTextFocused = isExamTextInputFocused();
+            let isLayoutKeyboardShrink = !!(isTextFocused && examBaselineHeight > 0 && layoutH > 0 && layoutH < examBaselineHeight - 100);
+            let hasKeyboardViewportShrink = !!(
+                vv &&
+                vvH > 0 &&
+                layoutH > 0 &&
+                (vvH < layoutH - 60 || (isTextFocused && vvH < layoutH - 12))
+            );
 
-            if (vv && vv.height > 0) {
-                targetTop = Math.max(0, Math.round(vv.offsetTop || 0)) + 'px';
-                targetHeight = Math.max(200, Math.round(vv.height)) + 'px';
+            if (hasKeyboardViewportShrink) {
+                let clampedTop = Math.max(0, vvTop);
+                let maxAvail = Math.max(200, layoutH - clampedTop);
+                let safeHeight = Math.max(200, Math.min(vvH, maxAvail));
+                let targetTop = clampedTop + 'px';
+                let targetHeight = safeHeight + 'px';
+
+                if (viewUjianEl.style.top !== targetTop) viewUjianEl.style.top = targetTop;
+                if (viewUjianEl.style.bottom !== 'auto') viewUjianEl.style.bottom = 'auto';
+                if (viewUjianEl.style.height !== targetHeight) viewUjianEl.style.height = targetHeight;
             } else {
-                let h = window.innerHeight || (document.documentElement ? document.documentElement.clientHeight : 0);
-                if (h > 0) targetHeight = h + 'px';
+                // Saat keyboard tertutup (atau resizes-content sudah mengecilkan innerHeight), lepaskan override inline agar CSS top:0 & bottom:0 mengunci presisi
+                if (viewUjianEl.style.top !== '') viewUjianEl.style.top = '';
+                if (viewUjianEl.style.bottom !== '') viewUjianEl.style.bottom = '';
+                if (viewUjianEl.style.height !== '') viewUjianEl.style.height = '';
             }
-
-            if (viewUjianEl.style.top !== targetTop) {
-                viewUjianEl.style.top = targetTop;
-            }
-            if (targetHeight && viewUjianEl.style.height !== targetHeight) {
-                viewUjianEl.style.height = targetHeight;
-            }
+            viewUjianEl.classList.toggle('exam-keyboard-open', !!(hasKeyboardViewportShrink || isLayoutKeyboardShrink));
 
             if (window.scrollY > 0 || window.scrollX > 0) {
                 window.scrollTo(0, 0);
@@ -926,7 +938,9 @@
             let viewUjianEl = document.getElementById('view-ujian');
             if (viewUjianEl) {
                 viewUjianEl.classList.remove('exam-viewport-locked');
+                viewUjianEl.classList.remove('exam-keyboard-open');
                 viewUjianEl.style.top = '';
+                viewUjianEl.style.bottom = '';
                 viewUjianEl.style.height = '';
             }
         } catch (e) { }

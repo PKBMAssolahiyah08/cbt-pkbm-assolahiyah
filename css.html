@@ -96,8 +96,10 @@
         top: 0;
         left: 0 !important;
         right: 0 !important;
+        bottom: 0;
         width: 100% !important;
-        height: 100dvh;
+        height: auto;
+        max-height: 100%;
         min-height: 0 !important;
         z-index: 40 !important;
         overflow: hidden !important;
@@ -112,5 +114,22 @@
         overflow-y: auto !important;
         overscroll-behavior-y: contain !important;
         -webkit-overflow-scrolling: touch;
+    }
+
+    .exam-nav-footer-safe {
+        padding-top: 0.625rem;
+        padding-bottom: max(22px, calc(14px + env(safe-area-inset-bottom, 0px)));
+    }
+
+    @media (min-width: 640px) {
+        .exam-nav-footer-safe {
+            padding-top: 0.75rem;
+            padding-bottom: max(0.75rem, calc(0.75rem + env(safe-area-inset-bottom, 0px)));
+        }
+    }
+
+    .exam-viewport-locked.exam-keyboard-open .exam-nav-footer-safe {
+        padding-top: 0.5rem;
+        padding-bottom: 0.5rem;
     }
 </style>

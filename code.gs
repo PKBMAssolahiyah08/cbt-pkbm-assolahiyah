@@ -39,7 +39,7 @@ function doGet(e) {
   return template
     .evaluate()
     .setTitle(pageTitle)
-    .addMetaTag('viewport', 'width=device-width, initial-scale=1.0, interactive-widget=resizes-content');
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content');
 }
 
 // Entry point JSON API untuk frontend eksternal (Vercel / WebView / Non-GAS)

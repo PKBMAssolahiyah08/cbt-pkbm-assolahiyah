@@ -70,7 +70,7 @@ function buildVercelDist() {
   let indexHtml = readTextFile('index.html');
   indexHtml = indexHtml.replace(
     /<meta\s+name=["']viewport["']\s+content=["'][^"']*["']\s*>/i,
-    '<meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content">'
+    '<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">'
   );
   indexHtml = indexHtml.replace(
     /<\?!=\s*include\(['"]css['"]\);\s*\?>/g,
